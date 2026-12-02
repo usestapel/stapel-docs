@@ -133,6 +133,20 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-stapel-errors": [
+              "error.400.field.invalid",
+              "error.400.field.required"
+            ]
+          },
           "403": {
             "content": {
               "application/json": {
@@ -3110,6 +3124,20 @@
               }
             },
             "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-stapel-errors": [
+              "error.400.field.invalid",
+              "error.400.field.required"
+            ]
           },
           "403": {
             "content": {

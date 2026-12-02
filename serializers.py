@@ -14,12 +14,14 @@ from __future__ import annotations
 import base64
 
 from rest_framework import serializers
+from stapel_core.django.api.errors import StapelValidationError
 from stapel_core.django.api.serializers import StapelDataclassSerializer
 
 from .dto import (
     AppendResultDTO,
     ArchiveListingDTO,
     DownloadUrlDTO,
+    ListingPageDTO,
     ResyncDTO,
     SaveResultDTO,
     SearchHitDTO,
@@ -69,6 +71,11 @@ class ResyncSerializer(StapelDataclassSerializer):
 class DownloadUrlSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = DownloadUrlDTO
+
+
+class ListingPageSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ListingPageDTO
 
 
 class ArchiveListingSerializer(StapelDataclassSerializer):
@@ -123,22 +130,15 @@ class PageQueryMixin(serializers.Serializer):
     bare answer has no position to resume from.
     """
 
-    limit = serializers.RegexField(r"^[0-9]{1,3}$", required=False)
+    #: 1-200 as digits only (``pagination.LIST_MAX_LIMIT``, pinned by a test).
+    limit = serializers.RegexField(r"^(?:[1-9][0-9]?|1[0-9]{2}|200)$", required=False)
     anchor = serializers.CharField(max_length=512, required=False, trim_whitespace=False)
     direction = serializers.ChoiceField(choices=["next", "prev"], required=False)
-
-    def validate_limit(self, value):
-        from .pagination import LIST_MAX_LIMIT
-
-        limit = int(value)
-        if not 1 <= limit <= LIST_MAX_LIMIT:
-            raise serializers.ValidationError(f"Ensure 1 <= limit <= {LIST_MAX_LIMIT}.")
-        return limit
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
         if "limit" not in attrs and ("anchor" in attrs or "direction" in attrs):
-            raise serializers.ValidationError({"limit": "Required with anchor or direction."})
+            raise StapelValidationError("error.400.field.required", {"field": "limit"})
         return attrs
 
 

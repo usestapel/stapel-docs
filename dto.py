@@ -94,6 +94,21 @@ class ArchiveEntryDTO:
 
 
 @dataclass
+class ListingPageDTO:
+    """One keyset page of a workspace listing (``GET documents``/``folders``
+    with ``limit``): stapel-core's anchor envelope. ``items`` are the
+    envelopes the bare listing answers, already through the view's response
+    serializer seam; pass ``next_anchor`` back as ``anchor``."""
+
+    items: List[dict]
+    next_anchor: Optional[str]
+    prev_anchor: Optional[str]
+    has_next: bool
+    has_prev: bool
+    count: int
+
+
+@dataclass
 class ArchiveListingDTO:
     """A zip document's central directory as a browsable listing.
 

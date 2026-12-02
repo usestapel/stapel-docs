@@ -27,6 +27,7 @@ from .dto import (
     BreadcrumbNodeDTO,
     DownloadUrlDTO,
     JournalUpdateDTO,
+    ListingPageDTO,
     ResyncDTO,
     SaveResultDTO,
     SearchHitDTO,
@@ -405,6 +406,19 @@ def present_download_url(url: str) -> DownloadUrlDTO:
     return DownloadUrlDTO(url=url)
 
 
+def present_listing_page(items: list, state) -> ListingPageDTO:
+    """One keyset page from already-serialized *items* and core's
+    ``AnchorPageState``."""
+    return ListingPageDTO(
+        items=list(items),
+        next_anchor=state.next_anchor,
+        prev_anchor=state.prev_anchor,
+        has_next=state.has_next,
+        has_prev=state.has_prev,
+        count=len(items),
+    )
+
+
 def present_archive_listing(listing: dict) -> ArchiveListingDTO:
     """Build the zip-as-folder listing from ``archives.list_entries`` data."""
     return ArchiveListingDTO(
@@ -513,6 +527,7 @@ __all__ = [
     "present_resync",
     "present_download_url",
     "present_archive_listing",
+    "present_listing_page",
     "present_upload_ticket",
     "present_purge_result",
     "present_shared_document",

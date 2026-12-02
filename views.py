@@ -29,6 +29,7 @@ from stapel_core.django.api.errors import (
     ERR_400_BAD_REQUEST,
     StapelErrorResponse,
     StapelResponse,
+    StapelValidationError,
 )
 from stapel_core.django.api.permissions import IsNotAnonymousUser
 from stapel_core.django.jwt.delegation import (
@@ -89,6 +90,7 @@ from .presenters import (
     present_append_result,
     present_archive_listing,
     present_download_url,
+    present_listing_page,
     present_purge_result,
     present_resync,
     present_save_result,
@@ -115,6 +117,7 @@ from .serializers import (
     FolderPatchSerializer,
     FolderSerializer,
     LinkCreateSerializer,
+    ListingPageSerializer,
     NamedRevisionSerializer,
     ResyncSerializer,
     RevisionSerializer,
@@ -407,18 +410,10 @@ def _listing_response(view, request, data, queryset_for, paginator_class, presen
     except OverflowError:
         # A well-formed timestamp the database cannot represent once moved
         # to UTC (year 1 at +14:00): the caller's anchor, not our fault.
-        raise drf_serializers.ValidationError({"anchor": "Anchor out of range."})
+        raise StapelValidationError("error.400.field.invalid", {"field": "anchor"})
     items = serializer_class(presenter.present_many(page), many=True).data
-    state = paginator.page_state()
     return StapelResponse(
-        {
-            "items": items,
-            "next_anchor": state.next_anchor,
-            "prev_anchor": state.prev_anchor,
-            "has_next": state.has_next,
-            "has_prev": state.has_prev,
-            "count": len(items),
-        }
+        ListingPageSerializer(present_listing_page(items, paginator.page_state()))
     )
 
 

@@ -242,6 +242,17 @@ class TestHostileParameters:
     def test_anchor_without_limit_is_400(self, actor, workspace_id, url):
         resp = actor.get(url, {"workspace_id": str(workspace_id), "anchor": "x"})
         assert resp.status_code == 400
+        assert resp.json()["localizable_error"] == "error.400.field.required"
+        assert resp.json()["params"]["field"] == "limit"
+
+    def test_the_limit_range_is_exactly_one_to_the_maximum(self, actor, workspace_id, url):
+        from stapel_docs.pagination import LIST_MAX_LIMIT
+
+        assert LIST_MAX_LIMIT == 200
+        for limit in ("1", "9", "10", "99", "100", "199", "200"):
+            resp = actor.get(url, {"workspace_id": str(workspace_id), "limit": limit})
+            assert resp.status_code == 200, limit
+            assert set(resp.json()) >= {"items", "has_next"}
 
     def test_an_empty_parameter_is_absent(self, actor, workspace_id, url):
         """DRF's query-parameter convention, same as every other optional
