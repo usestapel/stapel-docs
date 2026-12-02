@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.11.0] — 2026-12-02
 
 Minor. One additive migration (`0005_listing_page_indexes`). Requires
 stapel-core 0.100.0 (delegated tokens).
