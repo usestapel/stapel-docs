@@ -430,13 +430,16 @@ def _assert_sibling_name_free(workspace_id, parent, name, exclude_pk=None):
         raise DocsError(400, ERR_400_DUPLICATE_NAME)
 
 
-def list_folders(workspace_id, parent_id=..., limit: int = 200, *, user=None):
+def list_folders(workspace_id, parent_id=..., limit: int | None = 200, *, user=None):
+    """Live folders by name. ``limit=None`` returns the unsliced queryset
+    (for a paginator to slice)."""
     qs = Folder.objects.filter(workspace_id=workspace_id, deleted_at__isnull=True)
     if parent_id is None:
         qs = qs.filter(parent__isnull=True)
     elif parent_id is not ...:
         qs = qs.filter(parent_id=parent_id)
-    return with_stars(qs.order_by("name"), user, target="folder")[:limit]
+    qs = with_stars(qs.order_by("name", "pk"), user, target="folder")
+    return qs if limit is None else qs[:limit]
 
 
 def create_folder(*, workspace_id, name, parent_id=None, user=None) -> Folder:
@@ -514,8 +517,10 @@ def restore_folder(folder) -> Folder:
 
 
 def list_documents(
-    workspace_id, *, folder_id=None, type=None, q=None, limit: int = 200, user=None
+    workspace_id, *, folder_id=None, type=None, q=None, limit: int | None = 200, user=None
 ):
+    """Live, finalized documents newest first. ``limit=None`` returns the
+    unsliced queryset (for a paginator to slice)."""
     qs = Document.objects.filter(
         workspace_id=workspace_id, deleted_at__isnull=True
     ).exclude(metadata__has_key=UPLOAD_PENDING_KEY)
@@ -525,7 +530,8 @@ def list_documents(
         qs = qs.filter(type=type)
     if q:
         qs = qs.filter(title__icontains=q)
-    return with_stars(qs.order_by("-created_at"), user, target="document")[:limit]
+    qs = with_stars(qs.order_by("-created_at", "-pk"), user, target="document")
+    return qs if limit is None else qs[:limit]
 
 
 def _ensure_folder_path(workspace_id, path: str, user=None):

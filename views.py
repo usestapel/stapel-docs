@@ -37,6 +37,13 @@ from stapel_core.django.jwt.delegation import (
 )
 
 from . import archives, services
+from .pagination import (
+    HAS_MORE_HEADER,
+    LIST_DEFAULT_LIMIT,
+    LIST_MAX_LIMIT,
+    DocumentPagination,
+    FolderPagination,
+)
 from .authz import (
     ALLOW,
     CAP_SHARE_LINK,
@@ -104,6 +111,7 @@ from .serializers import (
     DocumentSerializer,
     DownloadUrlSerializer,
     FolderCreateSerializer,
+    FolderListQuerySerializer,
     FolderPatchSerializer,
     FolderSerializer,
     LinkCreateSerializer,
@@ -331,6 +339,88 @@ _WORKSPACE_PARAM = OpenApiParameter(
     name="workspace_id", type=str, location=OpenApiParameter.QUERY, required=True
 )
 
+_PAGE_ENVELOPE = (
+    "With `limit` the answer is stapel-core's anchor envelope instead of "
+    "the array: `{items, next_anchor, prev_anchor, has_next, has_prev, "
+    "count}`; pass `next_anchor` back as `anchor` for the next page."
+)
+
+#: The paging pair on the two listings. Without ``limit`` the answer is
+#: the bare array (first 200 rows) and ``X-Docs-Has-More`` says whether
+#: rows were left out.
+_PAGE_PARAMS = [
+    OpenApiParameter(
+        name="limit",
+        type=int,
+        location=OpenApiParameter.QUERY,
+        required=False,
+        description=f"Page size, 1-{LIST_MAX_LIMIT}. Present = the paged "
+        "envelope (see the operation description); absent = the array.",
+    ),
+    OpenApiParameter(
+        name="anchor",
+        type=str,
+        location=OpenApiParameter.QUERY,
+        required=False,
+        description="Opaque `next_anchor`/`prev_anchor` of a previous page "
+        "(exclusive). Requires `limit`; a malformed anchor is a 400.",
+    ),
+    OpenApiParameter(
+        name="direction",
+        type=str,
+        location=OpenApiParameter.QUERY,
+        required=False,
+        enum=["next", "prev"],
+        description="Page after (`next`, default) or before (`prev`) the anchor. "
+        "Requires `limit`.",
+    ),
+    OpenApiParameter(
+        name=HAS_MORE_HEADER,
+        type=str,
+        location=OpenApiParameter.HEADER,
+        response=True,
+        enum=["true", "false"],
+        description=f"On the unpaged array only: `true` when rows past the "
+        f"first {LIST_DEFAULT_LIMIT} exist and were left out.",
+    ),
+]
+
+
+def _listing_response(view, request, data, queryset_for, paginator_class, presenter):
+    """The bare array (no ``limit``) or one keyset page (``limit``).
+
+    ``queryset_for(limit)`` returns the listing sliced to *limit*, or
+    unsliced for ``None``.
+    """
+    serializer_class = view.get_response_serializer_class()
+    if "limit" not in data:
+        rows = list(queryset_for(LIST_DEFAULT_LIMIT + 1))
+        has_more = len(rows) > LIST_DEFAULT_LIMIT
+        response = StapelResponse(
+            serializer_class(presenter.present_many(rows[:LIST_DEFAULT_LIMIT]), many=True)
+        )
+        response[HAS_MORE_HEADER] = "true" if has_more else "false"
+        return response
+    paginator = paginator_class()
+    try:
+        page = paginator.paginate_queryset(queryset_for(None), request, view=view)
+    except OverflowError:
+        # A well-formed timestamp the database cannot represent once moved
+        # to UTC (year 1 at +14:00): the caller's anchor, not our fault.
+        raise drf_serializers.ValidationError({"anchor": "Anchor out of range."})
+    items = serializer_class(presenter.present_many(page), many=True).data
+    state = paginator.page_state()
+    return StapelResponse(
+        {
+            "items": items,
+            "next_anchor": state.next_anchor,
+            "prev_anchor": state.prev_anchor,
+            "has_next": state.has_next,
+            "has_prev": state.has_prev,
+            "count": len(items),
+        }
+    )
+
 
 # ─────────────────────────────────────────────────────────────────────
 # Folders
@@ -357,12 +447,14 @@ class FolderListCreateView(SerializerSeamMixin, APIView):
                 description="Restrict to children of this folder; pass empty "
                 "for workspace roots. Absent = the whole tree.",
             ),
+            *_PAGE_PARAMS,
         ],
         responses={200: FolderSerializer(many=True)},
+        description="Live folders by name. " + _PAGE_ENVELOPE,
     )
     @_maps_docs_errors
     def get(self, request):
-        query = WorkspaceQuerySerializer(data=request.query_params)
+        query = FolderListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         workspace_id = query.validated_data["workspace_id"]
         denied = _access_error(request, workspace_id, "view")
@@ -378,12 +470,16 @@ class FolderListCreateView(SerializerSeamMixin, APIView):
                     parent_id = uuid_module.UUID(raw)
                 except ValueError:
                     raise drf_serializers.ValidationError({"parent_id": "invalid uuid"})
-        rows = services.list_folders(
-            workspace_id, parent_id=parent_id, user=_acting_user(request)
-        )
-        presenter = get_folder_presenter()
-        return StapelResponse(
-            self.get_response_serializer_class()(presenter.present_many(rows), many=True)
+        user = _acting_user(request)
+        return _listing_response(
+            self,
+            request,
+            query.validated_data,
+            lambda limit: services.list_folders(
+                workspace_id, parent_id=parent_id, limit=limit, user=user
+            ),
+            FolderPagination,
+            get_folder_presenter(),
         )
 
     @extend_schema(request=FolderCreateSerializer, responses={201: FolderSerializer})
@@ -512,8 +608,10 @@ class DocumentListCreateView(SerializerSeamMixin, APIView):
                 name="q", type=str, location=OpenApiParameter.QUERY, required=False,
                 description="Case-insensitive title substring.",
             ),
+            *_PAGE_PARAMS,
         ],
         responses={200: DocumentSerializer(many=True)},
+        description="Live documents, newest first. " + _PAGE_ENVELOPE,
     )
     @_maps_docs_errors
     def get(self, request):
@@ -523,16 +621,21 @@ class DocumentListCreateView(SerializerSeamMixin, APIView):
         denied = _access_error(request, data["workspace_id"], "view")
         if denied:
             return denied
-        rows = services.list_documents(
-            data["workspace_id"],
-            folder_id=data.get("folder_id"),
-            type=data.get("type"),
-            q=data.get("q"),
-            user=_acting_user(request),
-        )
-        presenter = get_document_presenter()
-        return StapelResponse(
-            self.get_response_serializer_class()(presenter.present_many(rows), many=True)
+        user = _acting_user(request)
+        return _listing_response(
+            self,
+            request,
+            data,
+            lambda limit: services.list_documents(
+                data["workspace_id"],
+                folder_id=data.get("folder_id"),
+                type=data.get("type"),
+                q=data.get("q"),
+                limit=limit,
+                user=user,
+            ),
+            DocumentPagination,
+            get_document_presenter(),
         )
 
     @extend_schema(request=DocumentCreateSerializer, responses={201: DocumentSerializer})

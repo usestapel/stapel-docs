@@ -112,10 +112,44 @@ class WorkspaceQuerySerializer(serializers.Serializer):
     workspace_id = serializers.UUIDField()
 
 
-class DocumentListQuerySerializer(WorkspaceQuerySerializer):
+class PageQueryMixin(serializers.Serializer):
+    """``limit`` + ``anchor`` (+ ``direction``) of a keyset-paged listing.
+
+    ``limit`` is spelled as plain digits on purpose: stapel-core's paginator
+    re-reads the raw parameter with ``int()``, and a value this serializer
+    accepted in another spelling (``5.0``) would page with the default size
+    instead. ``anchor`` is opaque here; the paginator parses it (a malformed
+    one is a 400 on ``anchor``). An anchor without a limit is a 400: the
+    bare answer has no position to resume from.
+    """
+
+    limit = serializers.RegexField(r"^[0-9]{1,3}$", required=False)
+    anchor = serializers.CharField(max_length=512, required=False, trim_whitespace=False)
+    direction = serializers.ChoiceField(choices=["next", "prev"], required=False)
+
+    def validate_limit(self, value):
+        from .pagination import LIST_MAX_LIMIT
+
+        limit = int(value)
+        if not 1 <= limit <= LIST_MAX_LIMIT:
+            raise serializers.ValidationError(f"Ensure 1 <= limit <= {LIST_MAX_LIMIT}.")
+        return limit
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if "limit" not in attrs and ("anchor" in attrs or "direction" in attrs):
+            raise serializers.ValidationError({"limit": "Required with anchor or direction."})
+        return attrs
+
+
+class DocumentListQuerySerializer(PageQueryMixin, WorkspaceQuerySerializer):
     folder_id = serializers.UUIDField(required=False, allow_null=True)
     type = serializers.CharField(max_length=32, required=False)
     q = serializers.CharField(max_length=512, required=False)
+
+
+class FolderListQuerySerializer(PageQueryMixin, WorkspaceQuerySerializer):
+    """``parent_id`` is read by the view (empty means "roots")."""
 
 
 class ArchiveEntryQuerySerializer(serializers.Serializer):

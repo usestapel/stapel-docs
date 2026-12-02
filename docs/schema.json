@@ -8,14 +8,42 @@
     "/docs/api/v1/documents": {
       "get": {
         "operationId": "docs_api_v1_documents_list",
-        "description": "List live documents of a workspace (pending uploads excluded), or\ncreate one (unknown type -> 400; absent body -> the type's empty body).\n\n**Permissions:** `IsNotAnonymousUser`",
+        "description": "Live documents, newest first. With `limit` the answer is stapel-core's anchor envelope instead of the array: `{items, next_anchor, prev_anchor, has_next, has_prev, count}`; pass `next_anchor` back as `anchor` for the next page.\n\n**Permissions:** `IsNotAnonymousUser`",
         "parameters": [
+          {
+            "in": "query",
+            "name": "anchor",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque `next_anchor`/`prev_anchor` of a previous page (exclusive). Requires `limit`; a malformed anchor is a 400."
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "next",
+                "prev"
+              ]
+            },
+            "description": "Page after (`next`, default) or before (`prev`) the anchor. Requires `limit`."
+          },
           {
             "in": "query",
             "name": "folder_id",
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size, 1-200. Present = the paged envelope (see the operation description); absent = the array."
           },
           {
             "in": "query",
@@ -51,6 +79,18 @@
         ],
         "responses": {
           "200": {
+            "headers": {
+              "X-Docs-Has-More": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "false",
+                    "true"
+                  ]
+                },
+                "description": "On the unpaged array only: `true` when rows past the first 200 exist and were left out."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1454,8 +1494,36 @@
     "/docs/api/v1/folders": {
       "get": {
         "operationId": "docs_api_v1_folders_list",
-        "description": "List live folders of a workspace, or create one.\n\n**Permissions:** `IsNotAnonymousUser`",
+        "description": "Live folders by name. With `limit` the answer is stapel-core's anchor envelope instead of the array: `{items, next_anchor, prev_anchor, has_next, has_prev, count}`; pass `next_anchor` back as `anchor` for the next page.\n\n**Permissions:** `IsNotAnonymousUser`",
         "parameters": [
+          {
+            "in": "query",
+            "name": "anchor",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque `next_anchor`/`prev_anchor` of a previous page (exclusive). Requires `limit`; a malformed anchor is a 400."
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "next",
+                "prev"
+              ]
+            },
+            "description": "Page after (`next`, default) or before (`prev`) the anchor. Requires `limit`."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size, 1-200. Present = the paged envelope (see the operation description); absent = the array."
+          },
           {
             "in": "query",
             "name": "parent_id",
@@ -1483,6 +1551,18 @@
         ],
         "responses": {
           "200": {
+            "headers": {
+              "X-Docs-Has-More": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "false",
+                    "true"
+                  ]
+                },
+                "description": "On the unpaged array only: `true` when rows past the first 200 exist and were left out."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
