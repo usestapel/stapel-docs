@@ -315,3 +315,17 @@ def test_the_models_and_the_migrations_agree():
             loader.project_state(), ProjectState.from_apps(apps)
         ).changes(graph=loader.graph, trim_to_apps={"docs"})
     assert "docs" not in changes, [op for m in changes.get("docs", []) for op in m.operations]
+
+
+def test_the_bare_listings_order_with_the_id_tiebreak():
+    """The tie test above cannot see a dropped tiebreak once the database
+    reads ties in index order (the listing index ends with the id), so the
+    ordering itself is pinned: the same key the paginator pages on."""
+    from stapel_docs import services
+
+    workspace_id = uuid.uuid4()
+    assert services.list_documents(workspace_id).query.order_by == ("-created_at", "-pk")
+    assert services.list_documents(workspace_id, limit=None).query.order_by == (
+        "-created_at", "-pk",
+    )
+    assert services.list_folders(workspace_id).query.order_by == ("name", "pk")
