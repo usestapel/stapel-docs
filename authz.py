@@ -45,6 +45,7 @@ member of (or whose owner switched connectors off).
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -136,11 +137,22 @@ def delegated_read_active() -> bool:
 def delegated_body_servable(mime: str) -> bool:
     """May a body served as *mime* be handed to a delegated principal?
 
-    Only ``text/*``: a delegated read is for documents an assistant reads,
-    and a binary body (an upload, a yjs state served as octet-stream) is a
-    download, which delegation does not cover.
+    Only ``text/<subtype>``: a delegated read is for documents an assistant
+    reads, and a binary body (an upload, a yjs state served as
+    octet-stream) is a download, which delegation does not cover. This is
+    the DECLARED type (the document's mime or its type's codec), not a sniff
+    of the bytes. Parsed strictly: leading and trailing whitespace is
+    dropped, the subtype must be a non-empty RFC 9110 token, and a control
+    character anywhere refuses the whole value.
     """
-    return (mime or "").split(";", 1)[0].strip().lower().startswith("text/")
+    value = (mime or "").strip()
+    if not value or _CONTROL_CHARS.search(value):
+        return False
+    return _TEXT_TYPE.fullmatch(value.split(";", 1)[0].strip()) is not None
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_TEXT_TYPE = re.compile(r"text/[!#$%&'*+.^_`|~0-9a-z-]+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

@@ -688,8 +688,10 @@ def read_content(document, *, user=None) -> tuple[bytes, str, int]:
     is fetched) and no recents row is written (:func:`touch_recent`).
     """
     mime = content_mime(document)
-    if delegated_read_active() and not delegated_body_servable(mime):
-        raise DocsError(403, ERR_403_DELEGATED_CONTENT, {"content_type": mime})
+    if delegated_read_active():
+        if not delegated_body_servable(mime):
+            raise DocsError(403, ERR_403_DELEGATED_CONTENT, {"content_type": mime})
+        mime = mime.strip()
     if document.snapshot_key:
         body = get_storage().get_bytes(document.snapshot_key)
     else:

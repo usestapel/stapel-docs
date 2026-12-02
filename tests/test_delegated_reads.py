@@ -454,3 +454,140 @@ def test_a_host_view_opted_in_still_mints_no_url(actor, user, delegated_client, 
     assert resp.status_code == 403, resp.content
     assert resp.json()["localizable_error"] == "error.403.delegation_scope"
     assert RecentEntry.objects.count() == 0
+
+
+# ─────────────────────────────────────────────────────────────────────
+# The declared content type, parsed strictly
+# ─────────────────────────────────────────────────────────────────────
+
+SERVABLE_TYPES = [
+    "text/plain",
+    "TEXT/PLAIN",
+    "text/html",
+    "text/csv",
+    "text/x-shellscript",
+    "text/plain; charset=utf-16",
+    " text/plain",
+    "\ttext/markdown; charset=utf-8",
+]
+REFUSED_TYPES = [
+    "text/",
+    "text/ ",
+    "text/;charset=utf-8",
+    "text",
+    "",
+    " ",
+    "application/json",
+    "application/xml",
+    "image/svg+xml",
+    "application/pdf",
+    "application/octet-stream",
+    "text\\plain",
+    "message/rfc822",
+    "application/x-text",
+    "textual/x",
+    "text/pl ain",
+    "text/plain\r\nX-Injected: 1",
+    "text/plain; charset=utf-8\r\nX-Injected: 1",
+    "text/plain\x00",
+]
+
+
+@pytest.mark.parametrize("mime", SERVABLE_TYPES)
+def test_a_text_type_is_servable(mime):
+    from stapel_docs.authz import delegated_body_servable
+
+    assert delegated_body_servable(mime) is True
+
+
+@pytest.mark.parametrize("mime", REFUSED_TYPES)
+def test_anything_else_is_not(mime):
+    from stapel_docs.authz import delegated_body_servable
+
+    assert delegated_body_servable(mime) is False
+
+
+def test_the_declared_type_is_served_without_leading_whitespace(actor, delegated, workspace_id):
+    doc = _upload(actor, workspace_id, b"words", "text/plain", "a.txt")
+    Document.objects.filter(pk=doc["id"]).update(mime_type="  text/plain")
+    resp = delegated.get(f"{API}/documents/{doc['id']}/content")
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "text/plain"
+
+    Document.objects.filter(pk=doc["id"]).update(mime_type="text/")
+    resp = delegated.get(f"{API}/documents/{doc['id']}/content")
+    assert resp.status_code == 403
+    assert resp.json()["localizable_error"] == "error.403.docs_delegated_content"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# The guard's own method check, without core in front of it
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _Initial:
+    def initial(self, request, *args, **kwargs):
+        pass
+
+
+class TestTheGuardOnItsOwn:
+    """Core admits a delegated token for GET/HEAD only; the guard repeats
+    the check, so a host that widens core's admission still gets a refusal."""
+
+    def _view(self, *, reads):
+        from contextlib import ExitStack
+
+        from stapel_docs.views import DelegatedReadGuardMixin
+
+        class _Probe(DelegatedReadGuardMixin, _Initial):
+            delegated_reads = reads
+
+        view = _Probe()
+        view._delegation_stack = ExitStack()
+        return view
+
+    @pytest.fixture(autouse=True)
+    def _delegated(self, monkeypatch):
+        from stapel_docs import views
+
+        monkeypatch.setattr(views, "request_is_delegated", lambda request: True)
+
+    @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"])
+    def test_an_unsafe_method_is_refused_on_an_opted_in_view(self, method):
+        from types import SimpleNamespace
+
+        from stapel_core.django.jwt.delegation import DelegationScopeDenied
+
+        view = self._view(reads=True)
+        with pytest.raises(DelegationScopeDenied):
+            view.initial(SimpleNamespace(method=method))
+        assert delegated_read_active() is False
+
+    @pytest.mark.parametrize("method", ["GET", "HEAD"])
+    def test_get_and_head_enter_the_scope(self, method):
+        from types import SimpleNamespace
+
+        view = self._view(reads=True)
+        with view._delegation_stack:
+            view.initial(SimpleNamespace(method=method))
+            assert delegated_read_active() is True
+        assert delegated_read_active() is False
+
+    @pytest.mark.parametrize("method", ["GET", "HEAD"])
+    def test_a_view_that_did_not_opt_in_refuses_even_a_get(self, method):
+        from types import SimpleNamespace
+
+        from stapel_core.django.jwt.delegation import DelegationScopeDenied
+
+        with pytest.raises(DelegationScopeDenied):
+            self._view(reads=False).initial(SimpleNamespace(method=method))
+
+    def test_no_stack_is_a_refusal(self):
+        from types import SimpleNamespace
+
+        from stapel_core.django.jwt.delegation import DelegationScopeDenied
+
+        view = self._view(reads=True)
+        del view._delegation_stack
+        with pytest.raises(DelegationScopeDenied):
+            view.initial(SimpleNamespace(method="GET"))
