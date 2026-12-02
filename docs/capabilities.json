@@ -100,6 +100,24 @@
       ]
     },
     {
+      "name": "delegated_body_servable",
+      "kind": "gate_function",
+      "path": "stapel_docs.authz.delegated_body_servable",
+      "intent": "Whether a body served as this mime may go to a delegated principal: text/* only. A binary body is a download, which delegation does not cover."
+    },
+    {
+      "name": "delegated_read_active",
+      "kind": "gate_function",
+      "path": "stapel_docs.authz.delegated_read_active",
+      "intent": "True inside delegated_read_scope — the service layer's view of 'this read is on behalf of an application', for code that has no request."
+    },
+    {
+      "name": "delegated_read_scope",
+      "kind": "factory",
+      "path": "stapel_docs.authz.delegated_read_scope",
+      "intent": "Context manager marking a delegated read for the service layer: inside it recents are not written, presigned URLs, thumbnails, archive members, exports and revision bodies are refused, and only text/* bodies are served. The library views enter it themselves; a host view serving documents to a delegated request enters it too."
+    },
+    {
       "name": "effective_modes",
       "kind": "factory",
       "path": "stapel_docs.authz.effective_modes",
@@ -140,6 +158,12 @@
       "kind": "factory",
       "path": "stapel_docs.authz.ref_kind",
       "intent": "The resolver-registry key of a subject reference: everything before the LAST colon ('chat:conversation:<id>' -> 'chat:conversation'). One rule at every namespacing depth, so a host's registered key is exactly what it wrote."
+    },
+    {
+      "name": "request_is_delegated",
+      "kind": "gate_function",
+      "path": "stapel_docs.authz.request_is_delegated",
+      "intent": "True when a request is served under a stapel-core delegated (read-only) token. Principal.from_request and the view guard read it; a host view that serves documents asks this rather than inspecting request.auth."
     },
     {
       "name": "resolve_ref",
@@ -470,6 +494,12 @@
       "kind": "gate_function",
       "path": "stapel_docs.services.redeem_link",
       "intent": "Stamp first_redeemed_at once and emit document.share.link_redeemed. Call only AFTER authorize() allowed the request: the stamp is evidence somebody got in, so a refused presentation must not write it. Guarded by a conditional UPDATE, so two simultaneous first openings emit exactly one event."
+    },
+    {
+      "name": "refuse_if_delegated",
+      "kind": "gate_function",
+      "path": "stapel_docs.services.refuse_if_delegated",
+      "intent": "Raise 403 error.403.delegation_scope inside a delegated read. Every service that hands out more than a document's text (presigned URL, thumbnail, archive member, export, revision body) calls it first; a host service doing the same calls it too."
     },
     {
       "name": "rename_folder",

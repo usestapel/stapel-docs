@@ -108,6 +108,8 @@ _MACHINE_RU = {
     "error.403.docs_forbidden": "У вас нет доступа к этому документу",
     "error.403.docs_upload_owner":
         "Завершить загрузку может только пользователь, который её начал",
+    "error.403.docs_delegated_content":
+        "Делегированный доступ открывает только текстовые документы; содержимое этого документа не текст",
     # Not found.
     "error.404.docs_document_not_found": "Документ не найден",
     "error.404.docs_folder_not_found": "Папка не найдена",
@@ -198,6 +200,8 @@ _MACHINE_ES = {
     "error.403.docs_forbidden": "No tienes acceso a este documento",
     "error.403.docs_upload_owner":
         "Solo el usuario que abrió esta subida puede finalizarla",
+    "error.403.docs_delegated_content":
+        "El acceso delegado solo sirve documentos de texto; el contenido de este documento no es texto",
     # Not found.
     "error.404.docs_document_not_found": "Documento no encontrado",
     "error.404.docs_folder_not_found": "Carpeta no encontrada",

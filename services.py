@@ -21,9 +21,14 @@ from django.db import transaction
 from django.db.models import Count, Min, Sum
 from django.urls import reverse
 from django.utils import timezone
-from stapel_core.django.api.errors import ERR_400_BAD_REQUEST, ERR_404_NOT_FOUND
+from stapel_core.django.api.errors import (
+    ERR_400_BAD_REQUEST,
+    ERR_403_DELEGATION_SCOPE,
+    ERR_404_NOT_FOUND,
+)
 
 from . import events, realtime
+from .authz import delegated_body_servable, delegated_read_active
 from .conf import docs_settings
 from .doc_types import CODEC_YJS, COLLAB_CRDT, get_doc_types
 from .errors import (
@@ -48,6 +53,7 @@ from .errors import (
     ERR_400_UPLOAD_MISMATCH,
     ERR_400_UPLOAD_STATE,
     ERR_400_UPLOAD_UNMEASURABLE,
+    ERR_403_DELEGATED_CONTENT,
     ERR_403_FORBIDDEN,
     ERR_404_DOCUMENT,
     ERR_404_FOLDER,
@@ -101,6 +107,20 @@ class CallerNotAuthorized(DocsError):
 
     def __init__(self, params: dict | None = None):
         super().__init__(403, ERR_403_FORBIDDEN, params)
+
+
+def refuse_if_delegated() -> None:
+    """403 ``error.403.delegation_scope`` inside a delegated read.
+
+    Called by every service that hands out more than a document's text: a
+    presigned URL (a bearer capability that outlives the token), a
+    thumbnail, an archive member, an export, a revision body. The library
+    views already refuse a delegated request on those routes; this is the
+    second wall for a host view (or an over-broad allowlist) that reaches
+    the service directly.
+    """
+    if delegated_read_active():
+        raise DocsError(403, ERR_403_DELEGATION_SCOPE)
 
 
 class SeqConflict(DocsError):
@@ -641,14 +661,21 @@ def read_content(document, *, user=None) -> tuple[bytes, str, int]:
     them — a second read path added later inherits the behavior instead of
     forgetting it. Callers that read bytes for a machine (export rendering,
     thumbnails, revision replay) pass no user and leave no trace.
+
+    Inside a delegated read only a ``text/*`` body is served (403
+    ``error.403.docs_delegated_content`` otherwise, decided before any byte
+    is fetched) and no recents row is written (:func:`touch_recent`).
     """
+    mime = content_mime(document)
+    if delegated_read_active() and not delegated_body_servable(mime):
+        raise DocsError(403, ERR_403_DELEGATED_CONTENT, {"content_type": mime})
     if document.snapshot_key:
         body = get_storage().get_bytes(document.snapshot_key)
     else:
         spec = effective_spec(document)
         body = spec.empty_body if spec is not None else b""
     touch_recent(document, user)
-    return body, content_mime(document), document.head_seq
+    return body, mime, document.head_seq
 
 
 def _auto_revision_due(document) -> bool:
@@ -1026,6 +1053,7 @@ def create_named_revision(document, name, *, user=None) -> Revision:
 
 def revision_content(document, revision) -> tuple[bytes, str]:
     """The revision's FULL bytes — get_bytes alone suffices (I1)."""
+    refuse_if_delegated()
     return get_storage().get_bytes(revision.storage_key), content_mime(document)
 
 
@@ -1295,9 +1323,12 @@ def touch_recent(document, user) -> None:
 
     No event: recents are per-user position, not workspace history, and a
     bus message per document open would be the noisiest topic in the fleet.
+
+    Nothing is written inside a delegated read: an application reading for
+    the user did not open the document, and the read stays write-free.
     """
     user_id = _user_pk(user)
-    if user_id is None or document is None:
+    if user_id is None or document is None or delegated_read_active():
         return
     RecentEntry.objects.update_or_create(
         user_id=user_id,
@@ -1536,6 +1567,7 @@ def get_thumbnail(document, tier) -> tuple[bytes, str]:
     enumerated keys, and an unregistered derived object would survive its
     subject.
     """
+    refuse_if_delegated()
     from .thumbnails import (
         THUMBNAIL_MIME,
         THUMBNAIL_TIERS,
@@ -1815,6 +1847,7 @@ def download_url(storage_key: str) -> str:
     all, unless the deployment explicitly accepted permanent links. Callers
     who need the bytes read them through the authorized content endpoint,
     which is unaffected."""
+    refuse_if_delegated()
     if not storage_key:
         raise DocsError(404, ERR_404_NOT_FOUND)
     backend = get_storage()

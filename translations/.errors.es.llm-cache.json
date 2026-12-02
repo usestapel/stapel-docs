@@ -95,6 +95,10 @@
     "hash": "8dc59c6229031941",
     "text": "Inicia sesión para abrir este documento compartido"
   },
+  "error.403.docs_delegated_content": {
+    "hash": "15e3fc04a04ca201",
+    "text": "El acceso delegado solo sirve documentos de texto; el contenido de este documento no es texto"
+  },
   "error.403.docs_forbidden": {
     "hash": "589a70cd095f43d7",
     "text": "No tienes acceso a este documento"

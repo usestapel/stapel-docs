@@ -80,7 +80,7 @@ CANONICAL_PREFIX = "/docs/api/v1/"
 # fit. Must match the Makefile — if they drift, the gate starts measuring the
 # wrong number.
 ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
-LLMS_TXT_BUDGET = "9500"
+LLMS_TXT_BUDGET = "10000"
 
 
 def _emit(out_dir: Path) -> None:

@@ -36,6 +36,7 @@ ERR_400_SHARE_REF_KIND = "error.400.docs_share_ref_kind"
 ERR_401_SHARE_AUTH = "error.401.docs_share_auth_required"
 ERR_403_FORBIDDEN = "error.403.docs_forbidden"
 ERR_403_UPLOAD_OWNER = "error.403.docs_upload_owner"
+ERR_403_DELEGATED_CONTENT = "error.403.docs_delegated_content"
 ERR_404_DOCUMENT = "error.404.docs_document_not_found"
 ERR_404_FOLDER = "error.404.docs_folder_not_found"
 ERR_404_REVISION = "error.404.docs_revision_not_found"
@@ -91,6 +92,7 @@ STAPEL_DOCS_ERRORS = {
     ERR_401_SHARE_AUTH: "Sign in to open this shared document",
     ERR_403_FORBIDDEN: "You do not have access to this document",
     ERR_403_UPLOAD_OWNER: "Only the user who opened this upload may finalize it",
+    ERR_403_DELEGATED_CONTENT: "Delegated access serves text documents only; this document's body is not text",
     ERR_404_DOCUMENT: "Document not found",
     ERR_404_FOLDER: "Folder not found",
     ERR_404_REVISION: "Revision not found",
@@ -115,6 +117,13 @@ STAPEL_DOCS_ERRORS = {
     ERR_503_THUMBNAILS: "The thumbnail renderer is not installed",
 }
 
-register_service_errors(STAPEL_DOCS_ERRORS)
+register_service_errors(
+    STAPEL_DOCS_ERRORS,
+    # Retrying cannot turn a binary body into text: a delegated client that
+    # asked for one asked for something its access does not cover, the same
+    # answer core gives for a path outside the scope.
+    remediation={ERR_403_DELEGATED_CONTENT: "bug"},
+    param_types={ERR_403_DELEGATED_CONTENT: {"content_type": "string"}},
+)
 
 __all__ = [name for name in dir() if name.startswith("ERR_")] + ["STAPEL_DOCS_ERRORS"]

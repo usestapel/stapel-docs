@@ -2,7 +2,7 @@
 
 Google-Drive-style workspace documents: a folder tree, one-entity-per-type documents over an open type registry, content-addressed snapshot storage with an update journal and revision history, optimistic-lock editing (v1), trash with irreversible purge, a swappable object-storage seam, comm ingest (docs.create_document) and registry-driven export (PDF built in).
 
-Contract: axes 2 · surface 93 · extension points 7 · operations 49 · error codes 96.
+Contract: axes 2 · surface 98 · extension points 7 · operations 49 · error codes 98.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -38,6 +38,10 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Mint a folder under the depth limit with live-sibling name uniqueness enforced in code (SQL cannot compare NULL parents). A bare Folder.objects.create skips both invariants.
 - create_link — stapel_docs.services.create_link
   Mint one bearer link (secrets.token_urlsafe, mandatory expiry, level ≤ LINK['MAX_LEVEL'] refused loudly rather than clamped). Emits document.share.link_created. The second cap — never above the granter's own level — is applied by the caller through authorize().
+- delegated_body_servable — stapel_docs.authz.delegated_body_servable
+  Whether a body served as this mime may go to a delegated principal: text/* only. A binary body is a download, which delegation does not cover.
+- delegated_read_active — stapel_docs.authz.delegated_read_active
+  True inside delegated_read_scope — the service layer's view of 'this read is on behalf of an application', for code that has no request.
 - empty_trash — stapel_docs.services.empty_trash
   Purge the listed trashed items — or the whole workspace trash. A non-trashed or unknown id refuses the WHOLE request: partial purges are how a client deletes more than the user confirmed.
 - finalize_upload — stapel_docs.services.finalize_upload
@@ -65,8 +69,12 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Store a client's upload body for its session (the module-intake PUT's server half): pending + unexpired + under MAX_UPLOAD_BYTES, then put_bytes under the ticket's key. Declared-size/checksum verdicts stay finalize's — a raw put_bytes skips even these ticket checks.
 - redeem_link — stapel_docs.services.redeem_link
   Stamp first_redeemed_at once and emit document.share.link_redeemed. Call only AFTER authorize() allowed the request: the stamp is evidence somebody got in, so a refused presentation must not write it. Guarded by a conditional UPDATE, so two simultaneous first openings emit exactly one event.
+- refuse_if_delegated — stapel_docs.services.refuse_if_delegated
+  Raise 403 error.403.delegation_scope inside a delegated read. Every service that hands out more than a document's text (presigned URL, thumbnail, archive member, export, revision body) calls it first; a host service doing the same calls it too.
 - rename_folder — stapel_docs.services.rename_folder
   Rename with the sibling-name check — the same duplicate-name refusal creation applies.
+- request_is_delegated — stapel_docs.authz.request_is_delegated
+  True when a request is served under a stapel-core delegated (read-only) token. Principal.from_request and the view guard read it; a host view that serves documents asks this rather than inspecting request.auth.
 - resolve_ref — stapel_docs.authz.resolve_ref
   Point-query a host resolver: is this user a member of this external container? Fail-closed on every unhappy path (unknown kind, raising resolver), answers cached ~30 s so revocation in the container reaches the document in seconds rather than never. Never copy a foreign module's membership instead of calling this.
 - restore_document — stapel_docs.services.restore_document
@@ -108,6 +116,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Name the CURRENT head snapshot; naming the same head twice renames the existing named revision instead of stacking rows.
 - create_upload — stapel_docs.services.create_upload
   Open an upload session (type=file): the Document row exists immediately but stays hidden from listings until finalize, and the ticket's key/TTL are what finalize later validates. put_url is storage-presigned when the backend accepts a direct PUT, else the module's own signed intake URL — a bare presigned_put_url gives you neither the choice nor the ticket.
+- delegated_read_scope — stapel_docs.authz.delegated_read_scope
+  Context manager marking a delegated read for the service layer: inside it recents are not written, presigned URLs, thumbnails, archive members, exports and revision bodies are refused, and only text/* bodies are served. The library views enter it themselves; a host view serving documents to a delegated request enters it too.
 - document_download_url — stapel_docs.services.document_download_url
   Mint a download URL for a document's current body AND record the reach in recents — the document-level wrapper of download_url, which stays the raw key-level mint for revisions.
 - document_prefix — stapel_docs.storage.document_prefix
@@ -297,7 +307,7 @@ Paths are relative to `/docs/api/v1/`.
 - POST /uploads — docs_api_v1_uploads_create
 - POST /uploads/{upload_id}/finalize — docs_api_v1_uploads_finalize_create
 
-## Error codes (96) — the StapelError envelope
+## Error codes (98) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -350,6 +360,8 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.401.docs_share_auth_required [401] reauthenticate
 - error.401.unauthorized [401] reauthenticate
 - error.402.payment_required [402] retry
+- error.403.delegation_scope [403] bug
+- error.403.docs_delegated_content [403] bug {content_type}
 - error.403.docs_forbidden [403] retry
 - error.403.docs_upload_owner [403] retry
 - error.403.forbidden [403] retry

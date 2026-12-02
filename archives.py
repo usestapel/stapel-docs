@@ -138,7 +138,10 @@ def open_archive(document):
 
     Opening reads the end-of-central-directory + central directory via
     ranged reads only. Structural damage anywhere in the walk answers a
-    named 400, never a 500."""
+    named 400, never a 500. Refused inside a delegated read."""
+    from .services import refuse_if_delegated
+
+    refuse_if_delegated()
     _assert_archive(document)
     storage = get_storage()
     exists, size = storage.head_object(document.snapshot_key)

@@ -448,6 +448,26 @@
       "kind": "gate_function",
       "intent": "Whether a principal may ever author a write. An anonymous presenter never writes, whatever level their link carries: the journal and revision history are attributed by design, and an authorless edit is vandalism with no subject to name."
     },
+    "request_is_delegated": {
+      "kind": "gate_function",
+      "intent": "True when a request is served under a stapel-core delegated (read-only) token. Principal.from_request and the view guard read it; a host view that serves documents asks this rather than inspecting request.auth."
+    },
+    "delegated_read_scope": {
+      "kind": "factory",
+      "intent": "Context manager marking a delegated read for the service layer: inside it recents are not written, presigned URLs, thumbnails, archive members, exports and revision bodies are refused, and only text/* bodies are served. The library views enter it themselves; a host view serving documents to a delegated request enters it too."
+    },
+    "delegated_read_active": {
+      "kind": "gate_function",
+      "intent": "True inside delegated_read_scope — the service layer's view of 'this read is on behalf of an application', for code that has no request."
+    },
+    "delegated_body_servable": {
+      "kind": "gate_function",
+      "intent": "Whether a body served as this mime may go to a delegated principal: text/* only. A binary body is a download, which delegation does not cover."
+    },
+    "refuse_if_delegated": {
+      "kind": "gate_function",
+      "intent": "Raise 403 error.403.delegation_scope inside a delegated read. Every service that hands out more than a document's text (presigned URL, thumbnail, archive member, export, revision body) calls it first; a host service doing the same calls it too."
+    },
     "mark_sharing_suspended": {
       "kind": "factory",
       "intent": "Stamp is_suspended on share-sheet rows whose mode is switched off. The kill-switch is a display state, not a filter: rows stay listed so an operator can see and revoke what a re-enabled mode would restore."

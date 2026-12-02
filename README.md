@@ -28,9 +28,9 @@ pip install stapel-docs
 | Python | `>=3.11` (3.11, 3.12, 3.13) |
 | HTTP operations | 49 |
 | Config axes | 2 |
-| Usage surface | 93 |
+| Usage surface | 98 |
 | Extension points | 7 |
-| Error codes | 96 |
+| Error codes | 98 |
 | Fleet dependencies | [`stapel-auth`](https://github.com/usestapel/stapel-auth) (optional) · [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-workspaces`](https://github.com/usestapel/stapel-workspaces) (optional) |
 
 ## Documentation

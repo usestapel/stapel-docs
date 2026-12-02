@@ -28,6 +28,7 @@
   "error.400.docs_upload_state": "La sesión de subida no está en un estado que permita esta operación",
   "error.400.docs_upload_unmeasurable": "No se ha podido determinar el tamaño del objeto subido",
   "error.401.docs_share_auth_required": "Inicia sesión para abrir este documento compartido",
+  "error.403.docs_delegated_content": "El acceso delegado solo sirve documentos de texto; el contenido de este documento no es texto",
   "error.403.docs_forbidden": "No tienes acceso a este documento",
   "error.403.docs_upload_owner": "Solo el usuario que abrió esta subida puede finalizarla",
   "error.404.docs_access_not_found": "Concesión de acceso no encontrada",

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import uuid as uuid_module
+from contextlib import ExitStack
 
 from django.core.signing import BadSignature, SignatureExpired
 from django.http import HttpResponse
@@ -30,6 +31,10 @@ from stapel_core.django.api.errors import (
     StapelResponse,
 )
 from stapel_core.django.api.permissions import IsNotAnonymousUser
+from stapel_core.django.jwt.delegation import (
+    DELEGATION_SAFE_METHODS,
+    DelegationScopeDenied,
+)
 
 from . import archives, services
 from .authz import (
@@ -42,8 +47,10 @@ from .authz import (
     Principal,
     authorize,
     check_share_capability,
+    delegated_read_scope,
     granted_level,
     link_settings,
+    request_is_delegated,
 )
 from .errors import (
     ERR_400_BAD_SINCE,
@@ -119,7 +126,46 @@ from .serializers import (
 )
 
 
-class SerializerSeamMixin:
+class DelegatedReadGuardMixin:
+    """Deny-by-default for requests served under a delegated token.
+
+    stapel-core admits a delegated (read-only, scope-limited) token for GET
+    and HEAD on the paths a host allowlists. What it cannot see is whether a
+    GET on an allowlisted path hands out more than a read: a presigned URL
+    that outlives the token, a binary body, a share link, a write hidden in
+    a read. So the library answers that question itself, per view class: a
+    view serves a delegated request only when it declares
+    ``delegated_reads = True`` (and then for GET/HEAD only, the same pair
+    core admits); every other view answers 403
+    ``error.403.delegation_scope`` before its handler runs, whatever the
+    host allowlisted. A view that does serve one runs inside
+    :func:`~stapel_docs.authz.delegated_read_scope`, which the service layer
+    reads (no recents row, no presigned URL, text bodies only).
+    """
+
+    #: Does this view serve delegated (read-only) requests? Opt-in per class.
+    delegated_reads = False
+
+    def dispatch(self, request, *args, **kwargs):
+        with ExitStack() as stack:
+            self._delegation_stack = stack
+            return super().dispatch(request, *args, **kwargs)
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not request_is_delegated(request):
+            return
+        stack = getattr(self, "_delegation_stack", None)
+        if (
+            not self.delegated_reads
+            or request.method not in DELEGATION_SAFE_METHODS
+            or stack is None
+        ):
+            raise DelegationScopeDenied()
+        stack.enter_context(delegated_read_scope())
+
+
+class SerializerSeamMixin(DelegatedReadGuardMixin):
     """Overridable serializer seam for every stapel-docs APIView.
 
     Host projects can swap the request/response serializer of any view by
@@ -296,6 +342,7 @@ class FolderListCreateView(SerializerSeamMixin, APIView):
     """List live folders of a workspace, or create one."""
 
     permission_classes = [IsNotAnonymousUser]
+    delegated_reads = True
     request_serializer_class = FolderCreateSerializer
     response_serializer_class = FolderSerializer
 
@@ -452,6 +499,7 @@ class DocumentListCreateView(SerializerSeamMixin, APIView):
     create one (unknown type -> 400; absent body -> the type's empty body)."""
 
     permission_classes = [IsNotAnonymousUser]
+    delegated_reads = True
     request_serializer_class = DocumentCreateSerializer
     response_serializer_class = DocumentSerializer
 
@@ -518,6 +566,7 @@ class DocumentDetailView(SerializerSeamMixin, APIView):
     or trash a document."""
 
     permission_classes = [IsNotAnonymousUser]
+    delegated_reads = True
     request_serializer_class = DocumentPatchSerializer
     response_serializer_class = DocumentSerializer
 
@@ -605,6 +654,7 @@ class DocumentContentView(SerializerSeamMixin, APIView):
     under optimistic lock (If-Match carries the client's head_seq)."""
 
     permission_classes = [IsNotAnonymousUser]
+    delegated_reads = True
     parser_classes = [RawBodyParser]
     response_serializer_class = SaveResultSerializer
 
@@ -1023,6 +1073,7 @@ class SearchView(SerializerSeamMixin, APIView):
     """Workspace-scoped name search over live folders and documents."""
 
     permission_classes = [IsNotAnonymousUser]
+    delegated_reads = True
     response_serializer_class = SearchHitSerializer
 
     @extend_schema(

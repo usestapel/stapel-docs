@@ -463,8 +463,15 @@ BUILTIN_EXPORTERS = {
 
 
 def get_exporter(fmt: str):
-    """Instantiate the exporter for *fmt* or raise ExportFormatUnknown."""
+    """Instantiate the exporter for *fmt* or raise ExportFormatUnknown.
+
+    Refused inside a delegated read: an export is a rendered download.
+    """
     from django.utils.module_loading import import_string
+
+    from .services import refuse_if_delegated
+
+    refuse_if_delegated()
 
     from .conf import docs_settings
 

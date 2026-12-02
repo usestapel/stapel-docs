@@ -33,11 +33,20 @@ Three invariants this module refuses to bend:
 The :class:`Principal` form is fixed (axis §11.1): ``user_id=None`` means
 no session at all; ``is_anonymous`` marks an anonymous ACCOUNT of the auth
 axis (which does have a user_id); ``link_token`` carries a presented
-bearer token.
+bearer token; ``delegated`` marks a request served under a stapel-core
+delegated (read-only) token.
+
+A delegated principal is admitted by the workspace baseline ONLY: grant
+sources are never consulted for it, and it holds no share mandate. A grant
+names a person, not an application acting for that person, and a grant
+row would otherwise admit the application to a workspace its user is not a
+member of (or whose owner switched connectors off).
 """
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
@@ -95,6 +104,45 @@ CAPABILITIES = (
 )
 
 
+#: Set for the duration of a library view served under a delegated token
+#: (``views.DelegatedReadGuardMixin``). Read by the service layer, which has
+#: no request: the recents upsert and the presigned and binary handlers consult
+#: it so that no caller has to remember to pass "no user" for such a read.
+_DELEGATED_READ: ContextVar[bool] = ContextVar("stapel_docs_delegated_read", default=False)
+
+
+def request_is_delegated(request) -> bool:
+    """Is *request* served under a stapel-core delegated token?"""
+    from stapel_core.django.jwt.delegation import is_read_only
+
+    return bool(is_read_only(request))
+
+
+@contextmanager
+def delegated_read_scope():
+    """Mark the current context as a delegated read until the block exits."""
+    token = _DELEGATED_READ.set(True)
+    try:
+        yield
+    finally:
+        _DELEGATED_READ.reset(token)
+
+
+def delegated_read_active() -> bool:
+    """True inside :func:`delegated_read_scope`."""
+    return _DELEGATED_READ.get()
+
+
+def delegated_body_servable(mime: str) -> bool:
+    """May a body served as *mime* be handed to a delegated principal?
+
+    Only ``text/*``: a delegated read is for documents an assistant reads,
+    and a binary body (an upload, a yjs state served as octet-stream) is a
+    download, which delegation does not cover.
+    """
+    return (mime or "").split(";", 1)[0].strip().lower().startswith("text/")
+
+
 @dataclass(frozen=True)
 class Principal:
     """Who is asking. Built by the view layer, consumed only here."""
@@ -102,6 +150,7 @@ class Principal:
     user_id: Optional[UUID]
     is_anonymous: bool = False
     link_token: Optional[str] = None
+    delegated: bool = False
 
     @classmethod
     def from_request(cls, request, *, link_token: str | None = None) -> "Principal":
@@ -116,7 +165,13 @@ class Principal:
         # subject. The one place a Principal is built from a request is the
         # one place that has to be right.
         is_anon = bool(getattr(user, "is_anonymous", False))
-        return cls(user_id=user_id, is_anonymous=is_anon, link_token=link_token)
+        delegated = delegated_read_active() or request_is_delegated(request)
+        return cls(
+            user_id=user_id,
+            is_anonymous=is_anon,
+            link_token=link_token,
+            delegated=delegated,
+        )
 
     @property
     def is_anonymous_bearer(self) -> bool:
@@ -188,7 +243,8 @@ def authorize(*, workspace_id, principal: Principal, action: str, document=None)
 
     Grant sources are consulted only when a *document* is named: a grant is
     a row about one object, so workspace-wide listings stay baseline-only
-    by construction rather than by remembering to check.
+    by construction rather than by remembering to check. They are never
+    consulted for a delegated principal (see the module docstring).
     """
     if action not in ACTION_CAPABILITIES:
         raise ValueError(f"unknown docs action: {action!r}")
@@ -216,7 +272,11 @@ def authorize(*, workspace_id, principal: Principal, action: str, document=None)
     #    ...and an anonymous presenter never writes, whatever level the link
     #    it carries was stamped with (axis §6).
     writes = needed is not None and needed != LEVEL_VIEW
-    if needed is not None and not (writes and not may_write(principal)):
+    if (
+        needed is not None
+        and not principal.delegated
+        and not (writes and not may_write(principal))
+    ):
         level, outage = granted_level(
             workspace_id=workspace_id, principal=principal, document=document
         )
@@ -245,7 +305,7 @@ def granted_level(*, workspace_id, principal: Principal, document=None):
     construction (axis §3), which is why enabling a mode is always safe to
     reason about locally.
     """
-    if document is None:
+    if document is None or principal.delegated:
         return None, False
     modes = effective_modes(workspace_id)
     if not modes:
@@ -273,9 +333,10 @@ def check_share_capability(*, workspace_id, principal: Principal, capability: st
     a grant is not a level on the document, it is a mandate in the
     workspace, and conflating the two is how "shared with me" turns into
     "may share with others" (axis §2.2). Anonymous principals and sessions
-    without a user hold no mandate anywhere, so they deny without a call.
+    without a user hold no mandate anywhere, so they deny without a call;
+    neither does a delegated principal (it may not administer grants).
     """
-    if principal.user_id is None or principal.is_anonymous:
+    if principal.user_id is None or principal.is_anonymous or principal.delegated:
         return DENY
     from stapel_core.django.workspaces import (
         WorkspaceLookupUnavailable,
@@ -453,6 +514,10 @@ __all__ = [
     "CAP_SHARE_LINK",
     "CAPABILITIES",
     "Principal",
+    "request_is_delegated",
+    "delegated_read_scope",
+    "delegated_read_active",
+    "delegated_body_servable",
     "authorize",
     "granted_level",
     "check_share_capability",
