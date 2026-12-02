@@ -12,9 +12,12 @@ URL pattern and every method:
 * nothing is written: no INSERT/UPDATE/DELETE reaches the database during
   any of these requests.
 
-The roster is exhaustive by construction: a route added to ``urls_v1`` and
-not classified here fails ``test_every_route_is_classified`` until someone
-decides what a delegated request may do with it.
+The roster is exhaustive by construction: the URL resolver of the library's
+root URLconf (and of the contract-emission URLconf) is walked recursively,
+through every ``include()``, ``path`` and ``re_path``. A route added anywhere
+under them, named or not, fails ``test_every_route_is_classified`` until
+someone decides what a delegated request may do with it, and a route whose
+view is not a guarded class fails the guard test.
 """
 import uuid
 from datetime import timedelta
@@ -23,10 +26,10 @@ import pytest
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import URLPattern
+from django.urls import URLResolver, get_resolver
 from django.utils import timezone
 
-from stapel_docs import services, urls_v1
+from stapel_docs import services
 from stapel_docs.conftest import DELEGATED_EVERYTHING_RULES, DELEGATED_READ_RULES
 from stapel_docs.models import (
     Document,
@@ -42,7 +45,13 @@ API = "/docs/api/v1"
 METHODS = ("get", "head", "post", "put", "patch", "delete", "options")
 WRITE_PREFIXES = ("INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "TRUNCATE")
 
-#: What a delegated request may do on each route, by URL name.
+#: The URLconfs whose every route is classified: the root a host mounts and
+#: the one the contract is emitted from.
+URLCONFS = ("stapel_docs.urls", "stapel_docs.codegen_urls")
+
+#: What a delegated request may do on each route, by URL name (a nameless
+#: route is keyed by its full route string, so it can only be classified
+#: by being written down here).
 #:   read    — served for GET/HEAD (the five routes a host may allowlist)
 #:   refused — 403 for every method, whatever the host allowlisted
 #:   signed  — authenticated by a signature in the URL, not by a bearer
@@ -88,27 +97,44 @@ ROSTER = {
 }
 
 
-def _patterns():
-    return [p for p in urls_v1.urlpatterns if isinstance(p, URLPattern)]
+def _walk(entries, prefix=""):
+    for entry in entries:
+        route = prefix + str(entry.pattern)
+        if isinstance(entry, URLResolver):
+            yield from _walk(entry.url_patterns, route)
+        else:
+            yield route, entry
 
 
-def test_every_route_is_classified():
-    names = [p.name for p in _patterns()]
-    assert len(names) == len(set(names)), "duplicate route names"
-    assert len(names) == len(urls_v1.urlpatterns), "a non-pattern entry in urls_v1"
-    assert set(names) == set(ROSTER), (
+def _routes(urlconf="stapel_docs.urls"):
+    """(full route, URLPattern) for every leaf under *urlconf*."""
+    return list(_walk(get_resolver(urlconf).url_patterns))
+
+
+def _key(route, pattern) -> str:
+    return pattern.name or route
+
+
+@pytest.mark.parametrize("urlconf", URLCONFS)
+def test_every_route_is_classified(urlconf):
+    keys = [_key(route, pattern) for route, pattern in _routes(urlconf)]
+    assert len(keys) == len(set(keys)), f"duplicate route keys: {sorted(keys)}"
+    assert set(keys) == set(ROSTER), (
         "unclassified routes: "
-        f"{sorted(set(names) - set(ROSTER))}; stale roster entries: "
-        f"{sorted(set(ROSTER) - set(names))}"
+        f"{sorted(set(keys) - set(ROSTER))}; stale roster entries: "
+        f"{sorted(set(ROSTER) - set(keys))}"
     )
 
 
-def test_every_view_carries_the_guard_and_opts_in_exactly_the_read_routes():
-    for pattern in _patterns():
-        view = pattern.callback.view_class
-        assert issubclass(view, DelegatedReadGuardMixin), pattern.name
-        expected = ROSTER[pattern.name] == "read"
-        assert view.delegated_reads is expected, (pattern.name, view.delegated_reads)
+@pytest.mark.parametrize("urlconf", URLCONFS)
+def test_every_view_carries_the_guard_and_opts_in_exactly_the_read_routes(urlconf):
+    for route, pattern in _routes(urlconf):
+        key = _key(route, pattern)
+        view = getattr(pattern.callback, "view_class", None)
+        assert view is not None, f"{key}: not a class-based view, so it carries no guard"
+        assert issubclass(view, DelegatedReadGuardMixin), key
+        expected = ROSTER.get(key) == "read"
+        assert view.delegated_reads is expected, (key, view.delegated_reads)
 
 
 def test_the_read_routes_are_the_five_a_host_allowlists():
@@ -185,13 +211,12 @@ def world(api_client, grant_capabilities):
     }
 
 
-def _url(pattern, kwargs) -> str:
-    route = str(pattern.pattern)
+def _url(route, kwargs) -> str:
     for name, value in kwargs.items():
         for converter in ("uuid", "str"):
             route = route.replace(f"<{converter}:{name}>", str(value))
     assert "<" not in route, f"unfilled path parameter in {route}"
-    return f"{API}/{route}"
+    return f"/docs/{route}"
 
 
 def _query(name, workspace_id) -> dict:
@@ -221,14 +246,15 @@ def _row_counts():
     }
 
 
-@pytest.mark.parametrize("pattern", _patterns(), ids=lambda p: p.name)
-def test_delegated_sweep(pattern, world, delegated_client):
+@pytest.mark.parametrize("route,pattern", _routes(), ids=lambda v: getattr(v, "name", None) or "")
+def test_delegated_sweep(route, pattern, world, delegated_client):
     """A host that allowlisted every path: the library still serves only the
     five reads and writes nothing anywhere."""
     client = delegated_client(world["user"], rules=DELEGATED_EVERYTHING_RULES)
-    url = _url(pattern, world["kwargs"])
-    query = _query(pattern.name, world["workspace_id"])
-    kind = ROSTER[pattern.name]
+    key = _key(route, pattern)
+    url = _url(route, world["kwargs"])
+    query = _query(key, world["workspace_id"])
+    kind = ROSTER[key]
     before = _row_counts()
     link = DocumentLink.objects.get(token=world["kwargs"]["token"])
     for method in METHODS:
@@ -242,23 +268,23 @@ def test_delegated_sweep(pattern, world, delegated_client):
             q["sql"] for q in captured.captured_queries
             if q["sql"].lstrip().upper().startswith(WRITE_PREFIXES)
         ]
-        assert writes == [], (pattern.name, method, writes)
+        assert writes == [], (key, method, writes)
         status = resp.status_code
         if kind == "read" and method in ("get", "head"):
-            assert status == 200, (pattern.name, method, status, resp.content[:200])
+            assert status == 200, (key, method, status, resp.content[:200])
         elif kind == "signed":
             # The bearer token is never examined here: whatever it answers is
             # what an anonymous caller gets, and only OPTIONS is not a refusal.
             from rest_framework.test import APIClient
 
             anonymous = getattr(APIClient(), method)(url)
-            assert status == anonymous.status_code, (pattern.name, method, status)
-            assert status >= 400 or method == "options", (pattern.name, method, status)
+            assert status == anonymous.status_code, (key, method, status)
+            assert status >= 400 or method == "options", (key, method, status)
         else:
-            assert status == 403, (pattern.name, method, status, resp.content[:200])
+            assert status == 403, (key, method, status, resp.content[:200])
             if method != "head":
                 assert resp.json()["localizable_error"] == "error.403.delegation_scope", (
-                    pattern.name, method, resp.content[:200],
+                    key, method, resp.content[:200],
                 )
     assert _row_counts() == before
     link.refresh_from_db()
@@ -271,9 +297,9 @@ def test_delegated_sweep(pattern, world, delegated_client):
 def test_the_reads_are_served_under_the_documented_rules(name, world, delegated_client):
     """The five rules MODULE.md tells a host to configure admit exactly the
     five reads (core matches the paths; this pins that the rules fit)."""
-    pattern = next(p for p in _patterns() if p.name == name)
+    route = next(r for r, p in _routes() if p.name == name)
     client = delegated_client(world["user"], rules=DELEGATED_READ_RULES)
-    resp = client.get(_url(pattern, world["kwargs"]), _query(name, world["workspace_id"]))
+    resp = client.get(_url(route, world["kwargs"]), _query(name, world["workspace_id"]))
     assert resp.status_code == 200, (name, resp.content[:200])
 
 
