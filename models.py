@@ -48,6 +48,10 @@ class Folder(models.Model):
 
     class Meta:
         db_table = "docs_folder"
+        indexes = [
+            # GET folders pages on (name, id) inside one workspace.
+            models.Index(fields=["workspace_id", "name", "id"], name="docs_folder_ws_name"),
+        ]
         constraints = [
             # Sibling name uniqueness among live folders. NULL parents
             # (workspace roots) are compared per-workspace in service code —
@@ -100,6 +104,10 @@ class Document(models.Model):
         db_table = "docs_document"
         indexes = [
             models.Index(fields=["workspace_id", "folder"], name="docs_doc_ws_folder"),
+            # GET documents pages newest first on (created_at, id).
+            models.Index(
+                fields=["workspace_id", "-created_at", "-id"], name="docs_doc_ws_created"
+            ),
         ]
 
     def __str__(self):

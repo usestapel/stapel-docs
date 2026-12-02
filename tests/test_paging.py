@@ -116,6 +116,14 @@ class TestDocumentsPaging:
         )
         assert len(ids) == len(set(ids)) == 10
 
+    def test_the_bare_array_is_in_the_paged_order_across_a_tie(self, actor, workspace_id):
+        """One timestamp for every row: only the id tiebreak orders them,
+        and the bare array must agree with the pages row for row."""
+        _documents(workspace_id, 12, same_timestamp_every=12)
+        bare = actor.get(f"{API}/documents", {"workspace_id": str(workspace_id)}).json()
+        paged, _ = _walk(actor, f"{API}/documents", {"workspace_id": str(workspace_id)}, 5)
+        assert [d["id"] for d in bare] == paged
+
     def test_an_insert_between_pages_does_not_shift_the_next_page(self, actor, workspace_id):
         _documents(workspace_id, 6)
         first = actor.get(
@@ -193,6 +201,15 @@ class TestFoldersPaging:
             {"workspace_id": str(workspace_id), "parent_id": str(parent.pk), "limit": 5},
         ).json()
         assert [f["id"] for f in body["items"]] == [str(child.pk)]
+
+    def test_the_bare_array_is_in_the_paged_order_across_a_tie(self, actor, workspace_id):
+        for _ in range(7):
+            Folder.objects.create(workspace_id=workspace_id, name="same", parent=Folder.objects.create(
+                workspace_id=workspace_id, name=f"p-{uuid.uuid4().hex[:6]}"
+            ))
+        bare = actor.get(f"{API}/folders", {"workspace_id": str(workspace_id)}).json()
+        paged, _ = _walk(actor, f"{API}/folders", {"workspace_id": str(workspace_id)}, 3)
+        assert [f["id"] for f in bare] == paged
 
     def test_without_limit_the_bare_array_and_the_header(self, actor, workspace_id):
         Folder.objects.create(workspace_id=workspace_id, name="only")
@@ -274,3 +291,27 @@ class TestHostileParameters:
                 url, {"workspace_id": str(workspace_id), "limit": 5, "direction": direction}
             )
             assert resp.status_code == 400, direction
+
+
+def test_the_listing_orders_are_indexed():
+    """Each paged ordering has a composite index led by the workspace."""
+    def fields(model):
+        return {tuple(index.fields) for index in model._meta.indexes}
+
+    assert ("workspace_id", "-created_at", "-id") in fields(Document)
+    assert ("workspace_id", "name", "id") in fields(Folder)
+
+
+def test_the_models_and_the_migrations_agree():
+    from django.apps import apps
+    from django.db.migrations.autodetector import MigrationAutodetector
+    from django.db.migrations.loader import MigrationLoader
+    from django.db.migrations.state import ProjectState
+    from django.test import override_settings
+
+    with override_settings(MIGRATION_MODULES={}):
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        changes = MigrationAutodetector(
+            loader.project_state(), ProjectState.from_apps(apps)
+        ).changes(graph=loader.graph, trim_to_apps={"docs"})
+    assert "docs" not in changes, [op for m in changes.get("docs", []) for op in m.operations]
