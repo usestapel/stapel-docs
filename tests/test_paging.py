@@ -202,21 +202,29 @@ class TestFoldersPaging:
 
 
 HOSTILE_LIMITS = ["0", "-1", "201", "abc", "1.5", "5.0", "1e2", " ", "9" * 40, "0x10"]
-HOSTILE_ANCHORS = [
+#: Malformed for a timestamp anchor: 400 on every database.
+MALFORMED_ANCHORS = [
     "not-a-date",
     "~",
     "~" + str(uuid.uuid4()),
     "2026-11-01T12:00:00+00:00~not-a-uuid",
     "2026-13-45T99:00:00",
     "99999-01-01T00:00:00",
-    "0001-01-01T00:00:00+14:00",
-    "0001-01-01T00:00:00+14:00~" + str(uuid.uuid4()),
-    "9999-12-31T23:59:59-14:00",
-    "9999-12-31T23:59:59-14:00~" + str(uuid.uuid4()),
     "\x00",
     "a\x00b~" + str(uuid.uuid4()),
     "x" * 600,
 ]
+#: Well-formed timestamps at the edge of Python's datetime range. Moving
+#: them to UTC overflows in Python (SQLite's adapter does that: 400);
+#: PostgreSQL's adapter sends the offset as is and the server compares
+#: them (200, an empty or full page). Never a 500 on either.
+EDGE_ANCHORS = [
+    "0001-01-01T00:00:00+14:00",
+    "0001-01-01T00:00:00+14:00~" + str(uuid.uuid4()),
+    "9999-12-31T23:59:59-14:00",
+    "9999-12-31T23:59:59-14:00~" + str(uuid.uuid4()),
+]
+HOSTILE_ANCHORS = MALFORMED_ANCHORS + EDGE_ANCHORS
 
 
 @pytest.mark.parametrize("url", [f"{API}/documents", f"{API}/folders"])
@@ -235,8 +243,7 @@ class TestHostileParameters:
                 url, {"workspace_id": str(workspace_id), "limit": 5, "anchor": anchor}
             )
             assert resp.status_code in (200, 400), (anchor, resp.status_code, resp.content[:200])
-            if url.endswith("documents"):
-                # Every one of these is malformed or out of range for a timestamp.
+            if url.endswith("documents") and anchor in MALFORMED_ANCHORS:
                 assert resp.status_code == 400, (anchor, resp.content[:200])
 
     def test_anchor_without_limit_is_400(self, actor, workspace_id, url):
