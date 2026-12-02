@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased
+
+Minor. No migration. Requires stapel-core 0.100.0 (delegated tokens).
+
+### Added — delegated (read-only) principals
+
+stapel-core 0.100.0 admits a delegated token (an application reading for a
+user) on the GET/HEAD paths a host allowlists. The library now decides what
+its own views do with one; MODULE.md "Delegated (read-only) principals"
+lists the five routes a host allowlists and the guarantees.
+
+- Deny by default per view: `DelegatedReadGuardMixin` (a base of
+  `SerializerSeamMixin`) answers 403 `error.403.delegation_scope` unless the
+  view sets `delegated_reads = True`. Set on the document list, envelope and
+  content, the folder list and search; GET/HEAD only.
+- No trace: a delegated read writes no recents row and no row of any kind.
+- Workspace baseline only: `Principal.delegated` (from core's
+  `is_read_only`); `authorize()` skips whitelist and link grants,
+  `granted_level()` answers nothing, `check_share_capability()` denies.
+- Text only: a delegated content read of a non-`text/*` body is 403
+  `error.403.docs_delegated_content` (new key, en/ru/es). Presigned URLs,
+  thumbnails, archives, exports and revision bodies refuse inside a
+  delegated read (`services.refuse_if_delegated`) even when a host view
+  reaches them.
+- Tests: `tests/test_delegated_reads.py` (real delegated tokens through
+  core's admission) and `tests/test_delegated_sweep.py` (every URL pattern ×
+  every method under an allow-everything host; a new route fails until
+  classified).
+
+### Added — paging on `GET documents` and `GET folders`
+
+Both listings were silently capped at 200 rows. With `limit` (1-200) they
+answer stapel-core's anchor envelope (`items`, `next_anchor`, `prev_anchor`,
+`has_next`, `has_prev`, `count`), keyset-paged and tie-safe on
+`(created_at, id)` newest first / `(name, id)`; `anchor` and `direction`
+(`next`|`prev`) need `limit`; a malformed anchor or limit is a 400. Without
+`limit` the answer is the same array as before (now ordered with the id as
+tiebreak) plus the header `X-Docs-Has-More: true|false`.
+
+### Changed
+
+- Floor `stapel-core>=0.100.0`.
+- `docs/errors.json` regenerated under core 0.100.0 (core's
+  `error.403.delegation_scope`, this module's new key); llms.txt budget
+  9500 → 10000 for the five new surface symbols.
+- Test harness runs the production DRF authentication class and exception
+  handler (`conftest.py`).
+
 ## [0.10.2] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.3.
