@@ -382,15 +382,17 @@ them with the host's mount, e.g. `/docs/api/v1`):
 |---|---|---|
 | `GET documents?workspace_id=[&folder_id=&type=&q=][&limit=&anchor=]` | `…/documents` | the array (first 200, `X-Docs-Has-More`) or, with `limit`, the page envelope |
 | `GET documents/<id>` | `…/documents/<uuid>` | one envelope (`is_starred` still annotated) |
-| `GET documents/<id>/content` | `…/documents/<uuid>/content` | the body if its served mime is `text/*` (`ETag`, `Range` honoured); otherwise 403 `error.403.docs_delegated_content` |
+| `GET documents/<id>/content` | `…/documents/<uuid>/content` | the body if its declared content type is `text/<subtype>` (`ETag`, `Range` honoured); otherwise 403 `error.403.docs_delegated_content` |
 | `GET folders?workspace_id=[&parent_id=][&limit=&anchor=]` | `…/folders` | the array or the page envelope |
 | `GET search?workspace_id=&q=[&limit=]` | `…/search` | title and folder-name hits with breadcrumbs |
 
 `conftest.py::DELEGATED_READ_RULES` is that list as rules against the
 test mount. The host also sets `STAPEL_DELEGATION["ACCEPT"] = True` and
 keeps core's `JWTCookieAuthentication` in DRF's authentication classes (the
-only place a delegated token is admitted). Workspace switches and membership
-stay core's lookups (`require_capability`); nothing here caches a verdict.
+only place a delegated token is admitted). Membership stays core's lookup
+(`require_capability`); when the workspace lookup refuses a delegated
+request, the library refuses with it. Clients percent-encode `anchor`
+(a timestamp anchor holds `+`).
 
 **What the library guarantees, whatever the host allowlisted:**
 
@@ -399,22 +401,35 @@ stay core's lookups (`require_capability`); nothing here caches a verdict.
    a delegated request with 403 `error.403.delegation_scope` before the
    handler runs unless the class sets `delegated_reads = True`, and then only
    for GET/HEAD. Exactly the five views above set it.
-   `tests/test_delegated_sweep.py` holds the roster of every URL name; a new
-   route fails it until it is classified.
-2. **No trace.** A served delegated read writes nothing: no `RecentEntry`
-   (the upsert in `touch_recent` is skipped inside `delegated_read_scope`),
-   no link redemption, no row of any kind (the sweep captures every query).
+   `tests/test_delegated_sweep.py` walks the URL resolver of `urls.py` and
+   `codegen_urls.py` recursively (through `include()` and `re_path`) and
+   holds the roster of every route, named or not; a new route fails it until
+   it is classified, and a route whose view is not a guarded class fails
+   outright.
+2. **No trace, no writes.** A served delegated read writes nothing: no
+   `RecentEntry` (the upsert in `touch_recent` is skipped inside
+   `delegated_read_scope`), no link redemption, no row of any kind (the sweep
+   captures every query). Every service that writes starts with
+   `refuse_if_delegated()`, so inside the scope it answers 403 before it
+   looks at its arguments; `tests/test_delegated_services.py` classifies
+   every public function of `services` (read, text, skip, refused) and holds
+   each refused one to that first statement.
 3. **Workspace baseline only.** `Principal.delegated` is set in
    `Principal.from_request` from `stapel_core.django.jwt.delegation.is_read_only`.
    `authorize()` never consults whitelist grants or links for it,
    `granted_level()` answers nothing, `check_share_capability()` denies. A
    document reachable only through a grant is refused like a non-member's.
 4. **Text only, nothing that outlives the token.** Inside
-   `delegated_read_scope` `read_content` serves `text/*` bodies only (decided
-   before a byte is fetched) and `refuse_if_delegated()` makes
+   `delegated_read_scope` `read_content` serves a body only when its
+   DECLARED content type (the upload's mime or the type's codec) is
+   `text/<subtype>`: leading whitespace is dropped, an empty subtype or a
+   control character refuses, and the bytes are not sniffed, so a binary
+   upload declared `text/plain` is served as declared. The check is decided
+   before a byte is fetched. `refuse_if_delegated()` makes
    `download_url`/`document_download_url` (document, revision and shared
    download), `get_thumbnail`, `archives.open_archive` (archive listing and
-   members), `exporters.get_exporter` and `revision_content` answer 403
+   members), `exporters.get_exporter`, `revision_content` and
+   `read_updates` (the binary journal) answer 403
    `error.403.delegation_scope` — the second wall for a host view that opts
    itself in.
 
@@ -426,8 +441,12 @@ without a request enters `authz.delegated_read_scope()` itself.
 **What this cannot see:** a host that mounts the store behind its own views
 without the mixin, or a swapped presenter that writes; what the application
 does with the text; documents edited by hand to hold more than the app
-shows (the store serves what the app shows). Workspace switches ("connectors
-off") are decided by core's membership lookup, not here.
+shows (the store serves what the app shows); bytes that contradict their
+declared type. Core's capability verdicts are cached in the host's cache
+backend: with a database cache backend, a delegated read can write a cache
+row through core, outside this library. The scope is active only while a
+view that carries the mixin serves the request, or while code enters it
+itself; a service called anywhere else is not refused.
 `DocumentContentView` serves `text/html` and `text/csv` uploads too — they
 are text.
 

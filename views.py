@@ -366,7 +366,9 @@ _PAGE_PARAMS = [
         location=OpenApiParameter.QUERY,
         required=False,
         description="Opaque `next_anchor`/`prev_anchor` of a previous page "
-        "(exclusive). Requires `limit`; a malformed anchor is a 400.",
+        "(exclusive), percent-encoded in the query string (a timestamp "
+        "anchor holds `+`, which reads as a space unencoded). Requires "
+        "`limit`; a malformed anchor is a 400.",
     ),
     OpenApiParameter(
         name="direction",

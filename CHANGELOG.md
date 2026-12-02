@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Minor. No migration. Requires stapel-core 0.100.0 (delegated tokens).
+Minor. One additive migration (`0005_listing_page_indexes`). Requires
+stapel-core 0.100.0 (delegated tokens).
 
 ### Added — delegated (read-only) principals
 
@@ -15,19 +16,24 @@ lists the five routes a host allowlists and the guarantees.
   `SerializerSeamMixin`) answers 403 `error.403.delegation_scope` unless the
   view sets `delegated_reads = True`. Set on the document list, envelope and
   content, the folder list and search; GET/HEAD only.
-- No trace: a delegated read writes no recents row and no row of any kind.
+- No trace, no writes: a delegated read writes no recents row and no row
+  of any kind, and every service that writes refuses inside a delegated
+  read (first statement `refuse_if_delegated()`).
 - Workspace baseline only: `Principal.delegated` (from core's
   `is_read_only`); `authorize()` skips whitelist and link grants,
   `granted_level()` answers nothing, `check_share_capability()` denies.
-- Text only: a delegated content read of a non-`text/*` body is 403
-  `error.403.docs_delegated_content` (new key, en/ru/es). Presigned URLs,
-  thumbnails, archives, exports and revision bodies refuse inside a
-  delegated read (`services.refuse_if_delegated`) even when a host view
-  reaches them.
+- Text only: a delegated content read of a body whose declared content
+  type is not `text/<subtype>` is 403 `error.403.docs_delegated_content`
+  (new key, en/ru/es). The declared type is checked, not the bytes.
+  Presigned URLs, thumbnails, archives, exports, revision bodies and the
+  update journal refuse (`services.refuse_if_delegated`) inside a delegated
+  read, that is while a view that carries the mixin serves the request or
+  code has entered the scope.
 - Tests: `tests/test_delegated_reads.py` (real delegated tokens through
-  core's admission) and `tests/test_delegated_sweep.py` (every URL pattern ×
-  every method under an allow-everything host; a new route fails until
-  classified).
+  core's admission), `tests/test_delegated_sweep.py` (every route under the
+  root and codegen URLconfs, walked through the resolver, × every method
+  under an allow-everything host; a new route fails until classified) and
+  `tests/test_delegated_services.py` (every public service classified).
 
 ### Added — paging on `GET documents` and `GET folders`
 
@@ -37,7 +43,11 @@ answer stapel-core's anchor envelope (`items`, `next_anchor`, `prev_anchor`,
 `(created_at, id)` newest first / `(name, id)`; `anchor` and `direction`
 (`next`|`prev`) need `limit`; a malformed anchor or limit is a 400. Without
 `limit` the answer is the same array as before (now ordered with the id as
-tiebreak) plus the header `X-Docs-Has-More: true|false`.
+tiebreak, the same order as the pages) plus the header
+`X-Docs-Has-More: true|false`. Anchors are percent-encoded by the client.
+Migration `0005_listing_page_indexes` adds `(workspace_id, -created_at, -id)`
+on documents and `(workspace_id, name, id)` on folders; it is a plain
+`CREATE INDEX`, which blocks writes to the table while it builds.
 
 ### Changed
 
