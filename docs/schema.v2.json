@@ -270,6 +270,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -519,6 +520,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -590,6 +592,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -815,6 +818,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -896,6 +900,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -1294,6 +1299,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -1774,6 +1780,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -1855,6 +1862,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -1959,6 +1967,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2181,6 +2190,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2477,6 +2487,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2589,6 +2600,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2660,6 +2672,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2865,6 +2878,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -2977,6 +2991,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3250,6 +3265,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3468,6 +3484,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3538,6 +3555,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3631,6 +3649,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3703,6 +3722,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -3774,6 +3794,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -4036,6 +4057,19 @@
               "error.401.docs_share_auth_required"
             ]
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-stapel-errors": [
+              "error.403.delegation_scope"
+            ]
+          },
           "404": {
             "content": {
               "application/json": {
@@ -4113,6 +4147,19 @@
             "description": "Unauthorized",
             "x-stapel-errors": [
               "error.401.docs_share_auth_required"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-stapel-errors": [
+              "error.403.delegation_scope"
             ]
           },
           "404": {
@@ -4234,6 +4281,19 @@
               "error.401.docs_share_auth_required"
             ]
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-stapel-errors": [
+              "error.403.delegation_scope"
+            ]
+          },
           "404": {
             "content": {
               "application/json": {
@@ -4350,6 +4410,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_delegated_content"
             ]
           },
@@ -4675,6 +4736,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -4764,6 +4826,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -4871,6 +4934,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -4990,6 +5054,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden",
               "error.403.docs_upload_owner"
             ]

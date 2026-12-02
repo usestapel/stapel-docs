@@ -112,15 +112,20 @@ class CallerNotAuthorized(DocsError):
 def refuse_if_delegated() -> None:
     """403 ``error.403.delegation_scope`` inside a delegated read.
 
-    Called by every service that hands out more than a document's text: a
-    presigned URL (a bearer capability that outlives the token), a
-    thumbnail, an archive member, an export, a revision body. The library
-    views already refuse a delegated request on those routes; this is the
-    second wall for a host view (or an over-broad allowlist) that reaches
-    the service directly.
+    The scope is active only while a view that carries the guard mixin
+    serves a delegated request, or while code enters
+    :func:`~stapel_docs.authz.delegated_read_scope` itself; elsewhere this
+    is a no-op. The library views already refuse a delegated request on
+    every route but the five reads; this is the second wall for a host view
+    (or an over-broad allowlist) that reaches the service layer directly.
+    Every service that writes or hands out more than a document's text
+    calls it as its first statement (the service roster test holds every
+    public service to its classification); archives and exporters call it
+    where they open bytes.
     """
     if delegated_read_active():
         raise DocsError(403, ERR_403_DELEGATION_SCOPE)
+
 
 
 class SeqConflict(DocsError):
@@ -443,6 +448,7 @@ def list_folders(workspace_id, parent_id=..., limit: int | None = 200, *, user=N
 
 
 def create_folder(*, workspace_id, name, parent_id=None, user=None) -> Folder:
+    refuse_if_delegated()
     parent = None
     if parent_id is not None:
         parent = get_live_folder(parent_id, workspace_id=workspace_id)
@@ -455,6 +461,7 @@ def create_folder(*, workspace_id, name, parent_id=None, user=None) -> Folder:
 
 
 def rename_folder(folder, name) -> Folder:
+    refuse_if_delegated()
     _assert_sibling_name_free(folder.workspace_id, folder.parent, name, exclude_pk=folder.pk)
     folder.name = name
     folder.save(update_fields=["name", "updated_at"])
@@ -462,6 +469,7 @@ def rename_folder(folder, name) -> Folder:
 
 
 def move_folder(folder, parent_id) -> Folder:
+    refuse_if_delegated()
     parent = None
     if parent_id is not None:
         parent = get_live_folder(parent_id, workspace_id=folder.workspace_id)
@@ -482,6 +490,7 @@ def move_folder(folder, parent_id) -> Folder:
 
 def trash_folder(folder) -> None:
     """Soft-delete the whole live subtree, documents included."""
+    refuse_if_delegated()
     with transaction.atomic():
         now = timezone.now()
         folder_ids = _subtree_folder_ids(folder, live_only=True)
@@ -498,6 +507,7 @@ def trash_folder(folder) -> None:
 
 def restore_folder(folder) -> Folder:
     """Untrash the subtree; restored documents are re-announced."""
+    refuse_if_delegated()
     with transaction.atomic():
         folder_ids = _subtree_folder_ids(folder, live_only=False)
         Folder.objects.filter(id__in=folder_ids, deleted_at__isnull=False).update(
@@ -571,6 +581,7 @@ def create_document(
     """Create a document; HTTP passes ``folder_id``/``user``, the comm
     ingest seam passes ``folder_path``/``owner``. ``body`` may be str or
     bytes; absent means "no body yet" (the spec's empty body serves)."""
+    refuse_if_delegated()
     spec = get_doc_types().get(type)
     if spec is None:
         raise DocsError(400, ERR_400_UNKNOWN_TYPE)
@@ -610,6 +621,7 @@ def create_document(
 
 
 def update_document(document, *, title=None, metadata=None) -> Document:
+    refuse_if_delegated()
     fields = []
     if title is not None:
         document.title = title
@@ -625,6 +637,7 @@ def update_document(document, *, title=None, metadata=None) -> Document:
 
 
 def move_document(document, folder_id) -> Document:
+    refuse_if_delegated()
     folder = None
     if folder_id is not None:
         folder = get_live_folder(folder_id, workspace_id=document.workspace_id)
@@ -634,6 +647,7 @@ def move_document(document, folder_id) -> Document:
 
 
 def trash_document(document) -> None:
+    refuse_if_delegated()
     with transaction.atomic():
         events.emit_document_deleted(document)
         document.deleted_at = timezone.now()
@@ -647,6 +661,7 @@ def trash_document(document) -> None:
 
 
 def restore_document(document) -> Document:
+    refuse_if_delegated()
     with transaction.atomic():
         document.deleted_at = None
         document.save(update_fields=["deleted_at", "updated_at"])
@@ -828,6 +843,7 @@ def save_content(
     already stored (revision restore): those passed the type's own write
     policy when they were first accepted.
     """
+    refuse_if_delegated()
     assert_body_size(body)
     with storage_transaction() as stx, transaction.atomic():
         document = (
@@ -875,6 +891,7 @@ def append_updates(document_id, updates: list[bytes], *, client_id="", client_se
     ``CRDT_ASSEMBLE_UPDATE_INTERVAL``, the commit also triggers a server
     snapshot assembly for yjs-codec types (inline, the repo's
     opportunistic-work canon — the same posture as recents trimming)."""
+    refuse_if_delegated()
     batch_limit = resource_limit("MAX_UPDATES_PER_REQUEST")
     if batch_limit and len(updates) > batch_limit:
         raise DocsError(400, ERR_400_TOO_MANY_UPDATES, {"limit": batch_limit})
@@ -955,6 +972,7 @@ def _assemble_after_commit(document_id) -> None:
 def read_updates(document, since: int):
     """Replay feed. Returns ("resync", None) when *since* fell out of the
     compaction window, else ("updates", rows)."""
+    refuse_if_delegated()
     spec = effective_spec(document)
     if spec is None or spec.collab != COLLAB_CRDT:
         return "updates", []
@@ -991,6 +1009,7 @@ def assemble_crdt_snapshot(document_id):
     Returns the new ``snapshot_seq``, or None when there was nothing to do
     (missing/trashed document, non-yjs type, journal already folded).
     """
+    refuse_if_delegated()
     from . import crdt
 
     with storage_transaction() as stx, transaction.atomic():
@@ -1037,6 +1056,7 @@ def assemble_crdt_snapshot(document_id):
 def create_named_revision(document, name, *, user=None) -> Revision:
     """Name the CURRENT head snapshot. Naming the same head twice renames
     the existing named revision (the (document, seq, kind) row is unique)."""
+    refuse_if_delegated()
     if not document.snapshot_key:
         raise DocsError(400, ERR_400_BAD_REQUEST)
     with transaction.atomic():
@@ -1067,6 +1087,7 @@ def restore_revision(document, revision, *, user=None):
     """Restore-as-new-head: the revision's bytes ride the same save path as
     PUT content (no If-Match — restore serializes on the row lock; always
     mints an auto revision). History is NEVER rewritten."""
+    refuse_if_delegated()
     body = get_storage().get_bytes(revision.storage_key)
     return save_content(
         document.pk,
@@ -1105,6 +1126,7 @@ def purge_document(document) -> None:
     deletion announced and the byte delta accounted inside the transaction.
     The objects themselves die only after the commit — a purge that rolls
     back must leave the surviving rows readable."""
+    refuse_if_delegated()
     with storage_transaction() as stx, transaction.atomic():
         key_sizes: dict[str, int] = {}
         for storage_key, size in document.revisions.values_list("storage_key", "size_bytes"):
@@ -1143,6 +1165,7 @@ def purge_folder(folder) -> tuple[int, int]:
     """Purge a trashed folder with its trashed contents. Live documents that
     still point into the subtree survive at the root (FK SET_NULL).
     Returns (folders_purged, documents_purged)."""
+    refuse_if_delegated()
     with transaction.atomic():
         folder_ids = _subtree_folder_ids(folder, live_only=False)
         trashed_docs = list(
@@ -1158,6 +1181,7 @@ def empty_trash(workspace_id, ids=None) -> tuple[int, int]:
     """Purge the listed trashed items, or everything trashed in the
     workspace. A non-trashed (or unknown) id refuses the whole request.
     Returns (folders_purged, documents_purged)."""
+    refuse_if_delegated()
     trashed_folders = Folder.objects.filter(
         workspace_id=workspace_id, deleted_at__isnull=False
     )
@@ -1195,6 +1219,7 @@ def empty_trash(workspace_id, ids=None) -> tuple[int, int]:
 def purge_expired() -> tuple[int, int]:
     """Retention expiry: purge everything soft-deleted longer than
     TRASH_RETENTION_DAYS ago. Returns (folders_purged, documents_purged)."""
+    refuse_if_delegated()
     cutoff = timezone.now() - timedelta(days=int(docs_settings.TRASH_RETENTION_DAYS))
     folders_purged = 0
     documents_purged = 0
@@ -1273,6 +1298,7 @@ def set_star(*, document=None, folder=None, user, starred: bool) -> bool:
     changed — the endpoint answers the same status either way, because an
     idempotent verb that reports failure on a repeat is not idempotent.
     """
+    refuse_if_delegated()
     user_id = _user_pk(user)
     if user_id is None:
         raise DocsError(403, ERR_403_FORBIDDEN)
@@ -1659,6 +1685,7 @@ def receive_upload_bytes(session, data: bytes) -> None:
     live — finalize measures the STORED object via ``head_object`` and is
     the single owner of those refusals; duplicating them here would give
     the same invariant two voices that can disagree."""
+    refuse_if_delegated()
     if session.state != UploadSession.STATE_PENDING:
         raise DocsError(400, ERR_400_UPLOAD_STATE)
     if session.expires_at is not None and session.expires_at <= timezone.now():
@@ -1696,6 +1723,7 @@ def create_upload(
     The ticket carries its invariants: a declared size and optional sha256
     the stored object is checked against at finalize, an expiry, and the
     user it belongs to."""
+    refuse_if_delegated()
     size_bytes = int(size_bytes or 0)
     upload_limit = resource_limit("MAX_UPLOAD_BYTES")
     if upload_limit and size_bytes > upload_limit:
@@ -1761,6 +1789,7 @@ def finalize_upload(session) -> Document:
     declared) and fit the workspace budget. The session is then CONSUMED by
     a conditional state transition, so two concurrent finalizes cannot both
     promote the blob."""
+    refuse_if_delegated()
     if session.state != UploadSession.STATE_PENDING or session.document_id is None:
         raise DocsError(400, ERR_400_UPLOAD_STATE)
     if session.expires_at is not None and session.expires_at <= timezone.now():
@@ -1876,6 +1905,7 @@ def document_download_url(document, *, user=None) -> str:
     back through the API. A refused URL (503) records nothing: nothing was
     handed over.
     """
+    refuse_if_delegated()
     url = download_url(document.snapshot_key)
     touch_recent(document, user)
     return url
@@ -1941,6 +1971,7 @@ def grant_access(
     no registered resolver is refused here, so a row that could only ever
     deny never gets stored.
     """
+    refuse_if_delegated()
     from .authz import LEVEL_ORDER, get_ref_resolver, ref_kind
     from .models import DocumentAccess
 
@@ -2004,6 +2035,7 @@ def revoke_access(document, access_id) -> None:
     authorize verdict must not outlive the row it rested on. Ref-subject
     grants name a container, not a user — there is nobody to kick by name,
     and the authorize cache TTL is the honest bound there (MODULE.md)."""
+    refuse_if_delegated()
     from .models import DocumentAccess
 
     row = get_access(document, access_id)
@@ -2058,6 +2090,7 @@ def create_link(document, *, level: str, created_by):
     the granter's own level) is applied by the caller through
     ``authorize()`` — the choke point, not a second membership check here.
     """
+    refuse_if_delegated()
     from secrets import token_urlsafe
 
     from .authz import LEVEL_ORDER, link_settings
@@ -2096,6 +2129,7 @@ def get_link(document, link_id):
 def revoke_link(document, link_id):
     """Withdraw a link. Idempotent: an already-revoked link keeps its first
     ``revoked_at`` and emits nothing a second time."""
+    refuse_if_delegated()
     link = get_link(document, link_id)
     if link.revoked_at is not None:
         return link
@@ -2136,6 +2170,7 @@ def redeem_link(link):
     presentation that was refused. Guarded by a conditional UPDATE, so two
     simultaneous first openings still emit exactly one event.
     """
+    refuse_if_delegated()
     from .models import DocumentLink
 
     if link.first_redeemed_at is not None:

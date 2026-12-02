@@ -466,7 +466,7 @@
     },
     "refuse_if_delegated": {
       "kind": "gate_function",
-      "intent": "Raise 403 error.403.delegation_scope inside a delegated read. Every service that hands out more than a document's text (presigned URL, thumbnail, archive member, export, revision body) calls it first; a host service doing the same calls it too."
+      "intent": "Raise 403 error.403.delegation_scope inside a delegated read (a view that carries the guard mixin, or code that entered the scope); a no-op elsewhere. Every service that writes or hands out more than a document's text calls it first; archives and exporters call it where they open bytes; a host service doing the same calls it too."
     },
     "mark_sharing_suspended": {
       "kind": "factory",

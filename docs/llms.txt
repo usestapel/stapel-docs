@@ -70,7 +70,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - redeem_link — stapel_docs.services.redeem_link
   Stamp first_redeemed_at once and emit document.share.link_redeemed. Call only AFTER authorize() allowed the request: the stamp is evidence somebody got in, so a refused presentation must not write it. Guarded by a conditional UPDATE, so two simultaneous first openings emit exactly one event.
 - refuse_if_delegated — stapel_docs.services.refuse_if_delegated
-  Raise 403 error.403.delegation_scope inside a delegated read. Every service that hands out more than a document's text (presigned URL, thumbnail, archive member, export, revision body) calls it first; a host service doing the same calls it too.
+  Raise 403 error.403.delegation_scope inside a delegated read (a view that carries the guard mixin, or code that entered the scope); a no-op elsewhere. Every service that writes or hands out more than a document's text calls it first; archives and exporters call it where they open bytes; a host service doing the same calls it too.
 - rename_folder — stapel_docs.services.rename_folder
   Rename with the sibling-name check — the same duplicate-name refusal creation applies.
 - request_is_delegated — stapel_docs.authz.request_is_delegated
