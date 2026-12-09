@@ -971,6 +971,20 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-stapel-errors": [
+              "error.400.docs_archive_malformed",
+              "error.400.docs_not_an_archive"
+            ]
+          },
           "403": {
             "content": {
               "application/json": {
@@ -981,6 +995,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -1088,7 +1103,8 @@
               "error.400.docs_archive_encryption_unsupported",
               "error.400.docs_archive_malformed",
               "error.400.docs_archive_password_required",
-              "error.400.docs_archive_password_wrong"
+              "error.400.docs_archive_password_wrong",
+              "error.400.docs_not_an_archive"
             ]
           },
           "403": {
@@ -1101,6 +1117,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.delegation_scope",
               "error.403.docs_forbidden"
             ]
           },
@@ -4136,6 +4153,20 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-stapel-errors": [
+              "error.400.docs_archive_malformed",
+              "error.400.docs_not_an_archive"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -4265,7 +4296,8 @@
               "error.400.docs_archive_encryption_unsupported",
               "error.400.docs_archive_malformed",
               "error.400.docs_archive_password_required",
-              "error.400.docs_archive_password_wrong"
+              "error.400.docs_archive_password_wrong",
+              "error.400.docs_not_an_archive"
             ]
           },
           "401": {

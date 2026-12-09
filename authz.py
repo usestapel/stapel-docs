@@ -105,33 +105,61 @@ CAPABILITIES = (
 )
 
 
-#: Set for the duration of a library view served under a delegated token
-#: (``views.DelegatedReadGuardMixin``). Read by the service layer, which has
-#: no request: the recents upsert and the presigned and binary handlers consult
-#: it so that no caller has to remember to pass "no user" for such a read.
-_DELEGATED_READ: ContextVar[bool] = ContextVar("stapel_docs_delegated_read", default=False)
-
-
 def request_is_delegated(request) -> bool:
-    """Is *request* served under a stapel-core delegated token?"""
+    """Is *request* served under a stapel-core delegated token?
+
+    Core's context answer (:func:`delegated_read_active`), or the admission
+    recorded on the request object itself for code that holds the request
+    outside its context (a thread that did not copy it).
+    """
     from stapel_core.django.jwt.delegation import is_read_only
 
-    return bool(is_read_only(request))
+    return delegated_read_active() or bool(is_read_only(request))
+
+
+#: Entered only by the deprecated :func:`delegated_read_scope`.
+_SELF_NARROWED: ContextVar[bool] = ContextVar("stapel_docs_self_narrowed", default=False)
 
 
 @contextmanager
 def delegated_read_scope():
-    """Mark the current context as a delegated read until the block exits."""
-    token = _DELEGATED_READ.set(True)
+    """Deprecated; removed in the next minor. Narrowing is core's.
+
+    Whether a request is delegated is stapel-core's answer alone
+    (:func:`delegated_read_active`); nothing has to enter a scope for the
+    services to see it. Kept for one minor as a caller's self-imposed
+    narrowing: inside it the services refuse as they do for a delegated
+    request, so code that relied on it is not silently widened. Tests use
+    ``stapel_core.testing.delegated_context()``.
+    """
+    import warnings
+
+    warnings.warn(
+        "stapel_docs.authz.delegated_read_scope() is deprecated: the services read "
+        "stapel-core's delegation context (is_delegated()); tests use "
+        "stapel_core.testing.delegated_context()",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    token = _SELF_NARROWED.set(True)
     try:
         yield
     finally:
-        _DELEGATED_READ.reset(token)
+        _SELF_NARROWED.reset(token)
 
 
 def delegated_read_active() -> bool:
-    """True inside :func:`delegated_read_scope`."""
-    return _DELEGATED_READ.get()
+    """Is the request being served admitted under a delegated token?
+
+    stapel-core's answer, :func:`~stapel_core.django.jwt.delegation.is_delegated`:
+    set at DRF authentication and sticky for the rest of the request,
+    whichever view, service or in-process comm call runs inside it. The
+    service layer reads it with no request object. (Also true inside the
+    deprecated :func:`delegated_read_scope`.)
+    """
+    from stapel_core.django.jwt.delegation import is_delegated
+
+    return is_delegated() or _SELF_NARROWED.get()
 
 
 def delegated_body_servable(mime: str) -> bool:
@@ -177,7 +205,7 @@ class Principal:
         # subject. The one place a Principal is built from a request is the
         # one place that has to be right.
         is_anon = bool(getattr(user, "is_anonymous", False))
-        delegated = delegated_read_active() or request_is_delegated(request)
+        delegated = request_is_delegated(request)
         return cls(
             user_id=user_id,
             is_anonymous=is_anon,

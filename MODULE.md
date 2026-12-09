@@ -369,11 +369,17 @@ changes when it does.
 
 ### Delegated (read-only) principals — `delegated_reads` (**class opt-in**)
 
-stapel-core (>=0.100.0) admits a *delegated* token — read-only,
+stapel-core (>=0.103.0) admits a *delegated* token — read-only,
 scope-limited, short-lived, held by an application acting for a user — for
-GET and HEAD on the paths a host lists in `STAPEL_DELEGATION["SCOPES"]`.
-Core cannot see what a GET on an allowed path hands out; this library
-answers that for its own views.
+GET and HEAD on the paths a host lists in `STAPEL_DELEGATION["SCOPES"]`,
+and refuses every other method itself (403 `error.403.delegation_scope`
+on every POST/PUT/PATCH/DELETE/OPTIONS of every route here, measured with
+the library's own guards switched off). From admission on, core marks the
+whole request delegated (`stapel_core.django.jwt.delegation.is_delegated()`,
+sticky for the request's life). Every guard in this library reads that one
+answer (`authz.delegated_read_active()`); there is no library-local flag.
+Core cannot see what a GET on an allowed path hands out or writes; this
+library answers that.
 
 **What a host allowlists** (rules are `re.fullmatch` on `path_info`; prefix
 them with the host's mount, e.g. `/docs/api/v1`):
@@ -391,7 +397,14 @@ test mount. The host also sets `STAPEL_DELEGATION["ACCEPT"] = True` and
 keeps core's `JWTCookieAuthentication` in DRF's authentication classes (the
 only place a delegated token is admitted). Membership stays core's lookup
 (`require_capability`); when the workspace lookup refuses a delegated
-request, the library refuses with it. Clients percent-encode `anchor`
+request, the library refuses with it. That lookup is also where the
+workspace's connectors switch is read: with `connectors_allowed: false`
+every delegated read is 403 `error.403.docs_forbidden`, and an answer
+without the field (stapel-workspaces < 0.42.0) is 503
+`error.503.docs_workspaces_unavailable`; first-party reads never read it.
+Every workspace-scoped read here goes through `authz.authorize` →
+`require_capability`; the grant sources (whitelist, links) are skipped for
+a delegated principal, so no read resolves workspace access another way. Clients percent-encode `anchor`
 (a timestamp anchor holds `+`).
 
 **What the library guarantees, whatever the host allowlisted:**
@@ -407,20 +420,27 @@ request, the library refuses with it. Clients percent-encode `anchor`
    it is classified, and a route whose view is not a guarded class fails
    outright.
 2. **No trace, no writes.** A served delegated read writes nothing: no
-   `RecentEntry` (the upsert in `touch_recent` is skipped inside
-   `delegated_read_scope`), no link redemption, no row of any kind (the sweep
-   captures every query). Every service that writes starts with
-   `refuse_if_delegated()`, so inside the scope it answers 403 before it
-   looks at its arguments; `tests/test_delegated_services.py` classifies
-   every public function of `services` (read, text, skip, refused) and holds
-   each refused one to that first statement.
+   `RecentEntry` (the upsert in `touch_recent` is skipped for a delegated
+   request), no link redemption, no row of any kind (the sweep captures
+   every query). Every service that writes starts with
+   `refuse_if_delegated()`, so in a delegated request it answers 403
+   `error.403.delegation_scope` before it looks at its arguments — however
+   it was reached: a library view, a host view without the mixin, an
+   in-process `docs.create_document` comm call.
+   `tests/test_delegated_services.py` classifies every public function of
+   `services` (read, text, skip, refused) and holds each refused one to that
+   first statement; `tests/test_delegation_context.py` drives host views
+   with no mixin under a real delegated token.
 3. **Workspace baseline only.** `Principal.delegated` is set in
-   `Principal.from_request` from `stapel_core.django.jwt.delegation.is_read_only`.
+   `Principal.from_request` from core's context (`is_delegated()`), or from
+   the admission recorded on the request object
+   (`stapel_core.django.jwt.delegation.is_read_only`) when the principal is
+   built off the request's context.
    `authorize()` never consults whitelist grants or links for it,
    `granted_level()` answers nothing, `check_share_capability()` denies. A
    document reachable only through a grant is refused like a non-member's.
-4. **Text only, nothing that outlives the token.** Inside
-   `delegated_read_scope` `read_content` serves a body only when its
+4. **Text only, nothing that outlives the token.** In a delegated request
+   `read_content` serves a body only when its
    DECLARED content type (the upload's mime or the type's codec) is
    `text/<subtype>`: leading whitespace is dropped, an empty subtype or a
    control character refuses, and the bytes are not sniffed, so a binary
@@ -434,9 +454,12 @@ request, the library refuses with it. Clients percent-encode `anchor`
    itself in.
 
 **A host view** that serves documents to a delegated request subclasses a
-library view (or mixes in `DelegatedReadGuardMixin`), sets
-`delegated_reads = True` and so runs inside `delegated_read_scope`; code
-without a request enters `authz.delegated_read_scope()` itself.
+library view (or mixes in `DelegatedReadGuardMixin`) and sets
+`delegated_reads = True`. A host view without the mixin gets the service
+wall all the same. `authz.delegated_read_scope()` is deprecated (removed in
+the next minor): it still narrows the block it wraps and warns; tests use
+`stapel_core.testing.delegated_context()` (and the autouse
+`delegation_context_clean` fixture, imported in `conftest.py`).
 
 **What this cannot see:** a host that mounts the store behind its own views
 without the mixin, or a swapped presenter that writes; what the application
@@ -444,9 +467,14 @@ does with the text; documents edited by hand to hold more than the app
 shows (the store serves what the app shows); bytes that contradict their
 declared type. Core's capability verdicts are cached in the host's cache
 backend: with a database cache backend, a delegated read can write a cache
-row through core, outside this library. The scope is active only while a
-view that carries the mixin serves the request, or while code enters it
-itself; a service called anywhere else is not refused.
+row through core, outside this library. Core's context is missing — so
+a service is not refused — in a thread the request started without
+`contextvars.copy_context().run(...)`, in a task worker, and outside a
+request; work spawned with a copied context stays delegated for its whole
+life. `docs.usage` called with a `caller_service` listed in
+`INTERNAL_TRUSTED_SERVICES` authorizes by service trust, not by a
+workspace lookup, so it does not read the connectors switch (a read; pinned
+by a test).
 `DocumentContentView` serves `text/html` and `text/csv` uploads too — they
 are text.
 

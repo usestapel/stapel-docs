@@ -58,7 +58,12 @@ dependencies = [
     # view guard and `Principal.delegated` import `is_read_only` and
     # `DelegationScopeDenied` from it; the paging rides its tie-safe
     # `AnchorPagination` with public page state.
-    "stapel-core>=0.100.0,<1.0",
+    #
+    # 0.103.0: the request-scoped delegation context (`is_delegated()`).
+    # Every delegation guard here reads it; on an older core there is no
+    # such symbol (ImportError on the first guarded call), and its workspace
+    # lookups do not read `connectors_allowed` for a delegated request.
+    "stapel-core>=0.103.0,<1.0",
 ]
 
 [project.urls]

@@ -110,18 +110,16 @@ class CallerNotAuthorized(DocsError):
 
 
 def refuse_if_delegated() -> None:
-    """403 ``error.403.delegation_scope`` inside a delegated read.
+    """403 ``error.403.delegation_scope`` while a delegated request is served.
 
-    The scope is active only while a view that carries the guard mixin
-    serves a delegated request, or while code enters
-    :func:`~stapel_docs.authz.delegated_read_scope` itself; elsewhere this
-    is a no-op. The library views already refuse a delegated request on
-    every route but the five reads; this is the second wall for a host view
-    (or an over-broad allowlist) that reaches the service layer directly.
-    Every service that writes or hands out more than a document's text
-    calls it as its first statement (the service roster test holds every
-    public service to its classification); archives and exporters call it
-    where they open bytes.
+    Reads stapel-core's request-scoped answer
+    (:func:`~stapel_docs.authz.delegated_read_active`), so it holds however
+    the service was reached: a library view, a host view without the
+    library's mixin, an in-process comm call. Outside a delegated request
+    it is a no-op. Every service that writes or hands out more than a
+    document's text calls it as its first statement (the service roster
+    test holds every public service to its classification); archives and
+    exporters call it where they open bytes.
     """
     if delegated_read_active():
         raise DocsError(403, ERR_403_DELEGATION_SCOPE)

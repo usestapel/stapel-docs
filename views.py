@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import functools
 import uuid as uuid_module
-from contextlib import ExitStack
 
 from django.core.signing import BadSignature, SignatureExpired
 from django.http import HttpResponse
@@ -55,7 +54,6 @@ from .authz import (
     Principal,
     authorize,
     check_share_capability,
-    delegated_read_scope,
     granted_level,
     link_settings,
     request_is_delegated,
@@ -141,39 +139,28 @@ class DelegatedReadGuardMixin:
     """Deny-by-default for requests served under a delegated token.
 
     stapel-core admits a delegated (read-only, scope-limited) token for GET
-    and HEAD on the paths a host allowlists. What it cannot see is whether a
-    GET on an allowlisted path hands out more than a read: a presigned URL
-    that outlives the token, a binary body, a share link, a write hidden in
-    a read. So the library answers that question itself, per view class: a
-    view serves a delegated request only when it declares
+    and HEAD on the paths a host allowlists, and from then on marks the
+    whole request delegated (``is_delegated()``). What core cannot see is
+    whether a GET on an allowlisted path hands out more than a read: a
+    presigned URL that outlives the token, a binary body, a share link, a
+    write hidden in a read. So the library answers that question itself,
+    per view class: a view serves a delegated request only when it declares
     ``delegated_reads = True`` (and then for GET/HEAD only, the same pair
     core admits); every other view answers 403
     ``error.403.delegation_scope`` before its handler runs, whatever the
-    host allowlisted. A view that does serve one runs inside
-    :func:`~stapel_docs.authz.delegated_read_scope`, which the service layer
-    reads (no recents row, no presigned URL, text bodies only).
+    host allowlisted. The service layer reads the same core answer on its
+    own (no recents row, no presigned URL, text bodies only, no writes).
     """
 
     #: Does this view serve delegated (read-only) requests? Opt-in per class.
     delegated_reads = False
 
-    def dispatch(self, request, *args, **kwargs):
-        with ExitStack() as stack:
-            self._delegation_stack = stack
-            return super().dispatch(request, *args, **kwargs)
-
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if not request_is_delegated(request):
             return
-        stack = getattr(self, "_delegation_stack", None)
-        if (
-            not self.delegated_reads
-            or request.method not in DELEGATION_SAFE_METHODS
-            or stack is None
-        ):
+        if not self.delegated_reads or request.method not in DELEGATION_SAFE_METHODS:
             raise DelegationScopeDenied()
-        stack.enter_context(delegated_read_scope())
 
 
 class SerializerSeamMixin(DelegatedReadGuardMixin):

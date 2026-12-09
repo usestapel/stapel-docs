@@ -37,6 +37,7 @@ from stapel_docs.authz import (
     delegated_read_scope,
     granted_level,
 )
+from stapel_core.testing import delegated_context
 from stapel_docs.conftest import DELEGATED_EVERYTHING_RULES
 from stapel_docs.exporters import get_exporter
 from stapel_docs.models import Document, DocumentAccess, DocumentLink, RecentEntry
@@ -376,7 +377,7 @@ class TestServiceGuardsInsideADelegatedRead:
     a delegated read, whichever view reached them."""
 
     def _assert_refused(self, call):
-        with delegated_read_scope():
+        with delegated_context():
             with pytest.raises(services.DocsError) as exc:
                 call()
         assert exc.value.status == 403
@@ -417,7 +418,7 @@ class TestServiceGuardsInsideADelegatedRead:
     ):
         doc = Document.objects.get(pk=_md(actor, workspace_id)["id"])
         RecentEntry.objects.all().delete()
-        with delegated_read_scope():
+        with delegated_context(user_id=str(user.pk)):
             body, mime, _ = services.read_content(doc, user=user)
         assert body == b"# hello\n\nworld"
         assert mime.startswith("text/markdown")
@@ -532,62 +533,58 @@ class _Initial:
 
 class TestTheGuardOnItsOwn:
     """Core admits a delegated token for GET/HEAD only; the guard repeats
-    the check, so a host that widens core's admission still gets a refusal."""
+    the check, so a host that widens core's admission still gets a refusal.
+    The request is marked by core's context alone, as a nested in-process
+    dispatch inside a delegated request is."""
 
     def _view(self, *, reads):
-        from contextlib import ExitStack
-
         from stapel_docs.views import DelegatedReadGuardMixin
 
         class _Probe(DelegatedReadGuardMixin, _Initial):
             delegated_reads = reads
 
-        view = _Probe()
-        view._delegation_stack = ExitStack()
-        return view
+        return _Probe()
 
-    @pytest.fixture(autouse=True)
-    def _delegated(self, monkeypatch):
-        from stapel_docs import views
+    @staticmethod
+    def _request(method):
+        from types import SimpleNamespace
 
-        monkeypatch.setattr(views, "request_is_delegated", lambda request: True)
+        return SimpleNamespace(method=method, _request=None)
 
     @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"])
     def test_an_unsafe_method_is_refused_on_an_opted_in_view(self, method):
-        from types import SimpleNamespace
-
         from stapel_core.django.jwt.delegation import DelegationScopeDenied
 
         view = self._view(reads=True)
-        with pytest.raises(DelegationScopeDenied):
-            view.initial(SimpleNamespace(method=method))
-        assert delegated_read_active() is False
+        with delegated_context():
+            with pytest.raises(DelegationScopeDenied):
+                view.initial(self._request(method))
+        view.initial(self._request(method))
 
     @pytest.mark.parametrize("method", ["GET", "HEAD"])
-    def test_get_and_head_enter_the_scope(self, method):
-        from types import SimpleNamespace
-
-        view = self._view(reads=True)
-        with view._delegation_stack:
-            view.initial(SimpleNamespace(method=method))
+    def test_get_and_head_are_served_on_an_opted_in_view(self, method):
+        with delegated_context():
+            self._view(reads=True).initial(self._request(method))
             assert delegated_read_active() is True
         assert delegated_read_active() is False
 
     @pytest.mark.parametrize("method", ["GET", "HEAD"])
     def test_a_view_that_did_not_opt_in_refuses_even_a_get(self, method):
-        from types import SimpleNamespace
-
         from stapel_core.django.jwt.delegation import DelegationScopeDenied
 
-        with pytest.raises(DelegationScopeDenied):
-            self._view(reads=False).initial(SimpleNamespace(method=method))
+        with delegated_context():
+            with pytest.raises(DelegationScopeDenied):
+                self._view(reads=False).initial(self._request(method))
+        self._view(reads=False).initial(self._request(method))
 
-    def test_no_stack_is_a_refusal(self):
-        from types import SimpleNamespace
 
-        from stapel_core.django.jwt.delegation import DelegationScopeDenied
-
-        view = self._view(reads=True)
-        del view._delegation_stack
-        with pytest.raises(DelegationScopeDenied):
-            view.initial(SimpleNamespace(method="GET"))
+def test_the_deprecated_scope_still_narrows_and_warns(actor, user, workspace_id):
+    """``delegated_read_scope()`` is kept for one minor: code that entered it
+    to refuse writes is not silently widened."""
+    with pytest.warns(DeprecationWarning, match="delegated_context"):
+        with delegated_read_scope():
+            assert delegated_read_active() is True
+            with pytest.raises(services.DocsError) as exc:
+                services.create_folder(workspace_id=workspace_id, name="n", user=user)
+    assert exc.value.error_key == "error.403.delegation_scope"
+    assert delegated_read_active() is False

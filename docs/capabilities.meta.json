@@ -450,15 +450,15 @@
     },
     "request_is_delegated": {
       "kind": "gate_function",
-      "intent": "True when a request is served under a stapel-core delegated (read-only) token. Principal.from_request and the view guard read it; a host view that serves documents asks this rather than inspecting request.auth."
+      "intent": "True when a request is served under a stapel-core delegated (read-only) token: core's context answer, or the admission recorded on the request object. Principal.from_request and the view guard read it; a host view asks this rather than inspecting request.auth."
     },
     "delegated_read_scope": {
       "kind": "factory",
-      "intent": "Context manager marking a delegated read for the service layer: inside it recents are not written, presigned URLs, thumbnails, archive members, exports and revision bodies are refused, and only text/* bodies are served. The library views enter it themselves; a host view serving documents to a delegated request enters it too."
+      "intent": "Deprecated, removed in the next minor: core marks a delegated request for its whole life, so nothing has to enter a scope. Still narrows the block it wraps (services refuse as for a delegated request) and warns. Tests use stapel_core.testing.delegated_context()."
     },
     "delegated_read_active": {
       "kind": "gate_function",
-      "intent": "True inside delegated_read_scope — the service layer's view of 'this read is on behalf of an application', for code that has no request."
+      "intent": "stapel-core's is_delegated(): true for the whole life of a request admitted under a delegated token, whichever view, service or in-process comm call runs in it. The one answer every guard here reads; needs no request."
     },
     "delegated_body_servable": {
       "kind": "gate_function",
@@ -466,7 +466,7 @@
     },
     "refuse_if_delegated": {
       "kind": "gate_function",
-      "intent": "Raise 403 error.403.delegation_scope inside a delegated read (a view that carries the guard mixin, or code that entered the scope); a no-op elsewhere. Every service that writes or hands out more than a document's text calls it first; archives and exporters call it where they open bytes; a host service doing the same calls it too."
+      "intent": "Raise 403 error.403.delegation_scope while a delegated request is served (core's context, however the service was reached); a no-op elsewhere. Every service that writes or hands out more than a document's text calls it first; archives and exporters call it where they open bytes; a host service doing the same calls it too."
     },
     "mark_sharing_suspended": {
       "kind": "factory",

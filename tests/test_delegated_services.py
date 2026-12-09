@@ -1,14 +1,16 @@
-"""Service roster: every public function of ``services`` inside a delegated read.
+"""Service roster: every public function of ``services`` inside a delegated request.
 
 The views refuse a delegated request on every route but the five reads; this
 is the wall behind them, for a host view (or an over-broad allowlist) that
-reaches the service layer directly. Every public function of the module is
+reaches the service layer directly. "Inside" is stapel-core's delegation
+context (``stapel_core.testing.delegated_context()`` here), the same answer a
+real delegated request sets at authentication. Every public function of the module is
 classified, so a new one fails ``test_every_service_is_classified`` until
 someone decides what it does inside a delegated read:
 
 * ``read``    — reads rows the five read routes are entitled to;
 * ``text``    — ``read_content``: serves ``text/*`` only, leaves no recent;
-* ``skip``    — ``touch_recent``: a silent no-op inside the scope;
+* ``skip``    — ``touch_recent``: a silent no-op inside the context;
 * ``refused`` — writes, or hands out more than text: its first statement
   is ``refuse_if_delegated()``, so it answers 403
   ``error.403.delegation_scope`` before any argument is looked at.
@@ -25,7 +27,7 @@ from unittest import mock
 import pytest
 
 from stapel_docs import services
-from stapel_docs.authz import delegated_read_scope
+from stapel_core.testing import delegated_context
 
 pytestmark = pytest.mark.django_db
 
@@ -112,7 +114,7 @@ def test_a_refused_service_refuses_first(name):
     fn = getattr(services, name)
     assert _first_statement_refuses(fn), f"{name}: first statement is not refuse_if_delegated()"
     arguments = _stub_arguments(fn)
-    with delegated_read_scope():
+    with delegated_context():
         with pytest.raises(services.DocsError) as exc:
             fn(**arguments)
     assert exc.value.status == 403
@@ -135,7 +137,7 @@ def test_read_updates_of_a_crdt_document_is_refused_and_served_first_party(djang
         workspace_id=uuid.uuid4(), type="ymd", title="Live", user=user
     )
     assert services.read_updates(doc, 0)[0] in ("updates", "resync")
-    with delegated_read_scope():
+    with delegated_context():
         with pytest.raises(services.DocsError) as exc:
             services.read_updates(doc, 0)
     assert exc.value.error_key == "error.403.delegation_scope"

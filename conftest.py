@@ -71,6 +71,7 @@ def pytest_configure(config):
 
 
 import pytest  # noqa: E402
+from stapel_core.testing import delegation_context_clean  # noqa: E402,F401
 
 # ── Workspace capability provider (test double for stapel-workspaces) ──
 #
@@ -81,18 +82,25 @@ import pytest  # noqa: E402
 
 _CAPABILITY_GRANTS: dict[tuple[str, str], set] = {}
 
+#: The workspace's connectors switch, as stapel-workspaces (>= 0.42.0) sends
+#: it in every capability answer: ``True`` unless a test sets it, ``None``
+#: drops the field (an older workspaces service).
+_CONNECTORS_ALLOWED: dict[str, bool | None] = {}
+
 
 def _check_capability(payload):
+    connectors = _CONNECTORS_ALLOWED.get(payload["workspace_id"], True)
+    extra = {} if connectors is None else {"connectors_allowed": connectors}
     granted = _CAPABILITY_GRANTS.get((payload["workspace_id"], payload["user_id"]))
     if not granted:
-        return {"allowed": False, "role": None}
+        return {"allowed": False, "role": None, **extra}
     cap = payload["capability"]
     allowed = (
         "*" in granted
         or cap in granted
         or any(g.endswith(".*") and cap.startswith(g[:-1]) for g in granted)
     )
-    return {"allowed": allowed, "role": "owner" if allowed else None}
+    return {"allowed": allowed, "role": "owner" if allowed else None, **extra}
 
 
 def pytest_sessionstart(session):
@@ -110,6 +118,18 @@ def grant_capabilities():
 
     yield _grant
     _CAPABILITY_GRANTS.clear()
+
+
+@pytest.fixture
+def workspace_connectors():
+    """``switch(workspace_id, allowed)`` — ``False`` switches connectors off
+    for the workspace, ``None`` drops the field from the answer."""
+
+    def _switch(workspace_id, allowed):
+        _CONNECTORS_ALLOWED[str(workspace_id)] = allowed
+
+    yield _switch
+    _CONNECTORS_ALLOWED.clear()
 
 
 @pytest.fixture(autouse=True)

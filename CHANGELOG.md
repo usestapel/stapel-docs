@@ -1,5 +1,47 @@
 # Changelog
 
+## [Unreleased]
+
+Patch. Requires stapel-core 0.103.0 (request-scoped delegation context).
+
+### Fixed — the delegation guard reads core's context
+
+- Every delegation guard reads stapel-core's request-scoped answer
+  (`stapel_core.django.jwt.delegation.is_delegated()`, set at admission and
+  sticky for the request's life) through `authz.delegated_read_active()`.
+  There is no library-local delegation flag. Before, the services refused only while
+  one of this library's views served the request: a host GET view without
+  `DelegatedReadGuardMixin`, on a path the host allowlisted, could create
+  folders and documents, star, trash, call `docs.create_document`
+  in-process, write a recents row and receive a binary body under a
+  delegated token. Now each answers 403 `error.403.delegation_scope` (or
+  `error.403.docs_delegated_content`) and writes nothing.
+- `Principal.delegated` and the view guard read the same answer; the guard
+  no longer needs its own `dispatch` scope.
+
+### Deprecated
+
+- `authz.delegated_read_scope()`: nothing has to enter a scope any more.
+  It still narrows the block it wraps and emits a `DeprecationWarning`;
+  removed in the next minor. Tests use `stapel_core.testing.delegated_context()`.
+
+### Changed
+
+- Floor `stapel-core>=0.103.0`.
+- `docs/schema.v2.json` regenerated under core 0.103.0: the archive
+  operations now list `error.400.docs_archive_malformed` /
+  `error.400.docs_not_an_archive` and `error.403.delegation_scope` (core's
+  tracer follows `archives.open_archive`). `schema.json`, `errors.json` and
+  `flows.json` are unchanged. `capabilities.json` / `llms.txt`: the four
+  delegation intents describe core's context (llms.txt ~9896/10000, budget
+  unchanged).
+- Test harness: the workspaces double sends `connectors_allowed` (as
+  stapel-workspaces >= 0.42.0 does); `conftest.py` installs core's
+  `delegation_context_clean` fixture. New `tests/test_delegation_context.py`:
+  host views without the mixin, core's context with no request, and the
+  connectors switch on every delegated read (off: 403, absent: 503,
+  first-party unaffected).
+
 ## [0.11.0] — 2026-12-02
 
 Minor. One additive migration (`0005_listing_page_indexes`). Requires
