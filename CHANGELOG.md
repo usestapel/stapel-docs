@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.11.1] — 2026-12-09
 
 Patch. Requires stapel-core 0.103.0 (request-scoped delegation context).
 
