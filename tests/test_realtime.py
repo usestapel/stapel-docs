@@ -189,6 +189,10 @@ async def test_live_frame_reaches_an_open_socket(workspace_id, grant_capabilitie
     user, document = await database_sync_to_async(_setup)()
     sock = await _open(document.pk, user)
     assert sock.connected
+    # A resumable socket sends journal frames only after its welcome: say
+    # hello, as every client does, and read through the (empty) replay.
+    await sock.hello(last_seq=0)
+    await sock.expect(wire.REPLAY_DONE)
 
     payload = _y_update("live!")
     await database_sync_to_async(services.append_updates)(document.pk, [payload])
