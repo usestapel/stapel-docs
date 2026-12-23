@@ -327,10 +327,11 @@ class PdfExporter:
         identifier inside a fenced block renders as nothing recognizable.
         Headings default to a dark red at sizes tuned for a 12pt Times body;
         this is a document export, so they are black and scaled off the 11pt
-        DejaVu body instead.
+        DejaVu body instead. Everything scales with ``_BODY_SIZE``.
         """
         from fpdf.fonts import FontFace, TextStyle
 
+        scale = self._BODY_SIZE / 11
         heading = {
             "h1": 18,
             "h2": 15,
@@ -342,7 +343,7 @@ class PdfExporter:
         styles = {
             "code": FontFace(family=_MONO_FAMILY),
             "pre": TextStyle(
-                font_family=_MONO_FAMILY, font_size_pt=9.5, t_margin=3, b_margin=3
+                font_family=_MONO_FAMILY, font_size_pt=9.5 * scale, t_margin=3, b_margin=3
             ),
             "blockquote": TextStyle(
                 color="#444444", font_style="I", l_margin=8, t_margin=3, b_margin=3
@@ -358,7 +359,7 @@ class PdfExporter:
         for tag, size in heading.items():
             styles[tag] = TextStyle(
                 font_style="B",
-                font_size_pt=size,
+                font_size_pt=size * scale,
                 color="#000000",
                 t_margin=4,
                 b_margin=1,
@@ -377,6 +378,10 @@ class PdfExporter:
         if not html.strip():
             return
         self._add_markdown_fonts(pdf)
+        self._write_html(pdf, html)
+
+    def _write_html(self, pdf, html: str) -> None:
+        """Hand *sanitized* HTML to fpdf2 with this module's styles."""
         pdf.write_html(
             html,
             font_family=_FONT_FAMILY,

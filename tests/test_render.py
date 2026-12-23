@@ -1,0 +1,525 @@
+"""`render_pdf`: host template + untrusted data -> PDF bytes."""
+import hashlib
+import io
+import os
+import re
+import subprocess
+import sys
+from collections import namedtuple
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pypdf
+import pytest
+
+from stapel_docs.exporters import ExporterUnavailable
+from stapel_docs.render import (
+    LayoutError,
+    PdfOptions,
+    TemplateError,
+    render_pdf,
+)
+
+BALLOT = """\
+<p align="center">{{ org }}</p>
+
+# БЮЛЛЕТЕНЬ
+
+{% if prefilled %}
+*Copied from the electronic decision of {{ prefilled.at }}.*
+{% endif %}
+
+| Field | Value |
+|---|---|
+| Voter | {{ voter.name }} |
+| Weight | {{ voter.weight }} |
+
+<table>
+<thead><tr><th width="8%">№</th><th width="56%">Item</th><th width="12%">For</th><th width="12%">Against</th><th width="12%">Abstain</th></tr></thead>
+<tbody>
+{% for item in items %}
+<tr>
+<td>{{ item.number }}</td>
+<td><b>{{ item.title }}</b><br>{{ item.draft }}</td>
+<td align="center">{% if item.voted_for %}☒{% else %}☐{% endif %}</td>
+<td align="center">☐</td>
+<td align="center">☐</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+
+{% keep %}
+Signature {% line 50 %} Date {% line 30 %}
+
+Representative {% line 80 %}
+{% endkeep %}
+"""
+
+
+def ballot_data(rows=3, **overrides):
+    return {
+        "org": "Товарищество «Пример»",
+        "prefilled": None,
+        "voter": {"name": "Иванов Иван Иванович", "weight": Decimal("1.50")},
+        "items": [
+            {
+                "number": n,
+                "title": f"Вопрос {n}",
+                "draft": "Утвердить проект решения",
+                "voted_for": n == 1,
+            }
+            for n in range(1, rows + 1)
+        ],
+        **overrides,
+    }
+
+
+def pages(out: bytes) -> list[str]:
+    return [page.extract_text() for page in pypdf.PdfReader(io.BytesIO(out)).pages]
+
+
+def text(out: bytes) -> str:
+    return "\n".join(pages(out))
+
+
+def squeezed(value: str) -> str:
+    """Without whitespace: where a line wraps is not the subject."""
+    return re.sub(r"\s+", "", value)
+
+
+def links(out: bytes) -> list:
+    return [
+        annotation.get_object()
+        for page in pypdf.PdfReader(io.BytesIO(out)).pages
+        for annotation in (page.get("/Annots") or [])
+    ]
+
+
+def positions(out: bytes, page: int = 0) -> list[tuple[str, float, float]]:
+    found = []
+
+    def visit(chunk, cm, tm, font, size):
+        if chunk.strip():
+            found.append((chunk.strip(), tm[4], tm[5]))
+
+    pypdf.PdfReader(io.BytesIO(out)).pages[page].extract_text(visitor_text=visit)
+    return found
+
+
+# --------------------------------------------------------------------------
+# Content
+# --------------------------------------------------------------------------
+
+
+def test_cyrillic_and_checkboxes():
+    body = text(render_pdf(BALLOT, ballot_data()))
+    for expected in (
+        "Товарищество «Пример»", "БЮЛЛЕТЕНЬ", "Иванов Иван Иванович", "1.50",
+        "Вопрос 2", "Утвердить проект решения",
+    ):
+        assert expected in body
+    assert body.count("☒") == 1
+    assert body.count("☐") == 8
+
+
+def test_optional_block():
+    assert "Copied" not in text(render_pdf(BALLOT, ballot_data()))
+    filled = ballot_data(prefilled={"at": "10.02.2027"})
+    assert "Copied from the electronic decision of 10.02.2027." in text(render_pdf(BALLOT, filled))
+
+
+def test_if_else_not_and_nested_loops():
+    template = (
+        "{% for unit in units %}{% if unit.people %}{{ unit.name }}:"
+        "{% for person in unit.people %} {{ person }}/{{ unit.name }}{% endfor %};"
+        "{% else %}{{ unit.name }} empty;{% endif %}{% endfor %}"
+        "{% if not units %}none{% endif %}"
+    )
+    data = {"units": [{"name": "A", "people": ("x", "y")}, {"name": "B", "people": []}]}
+    assert "A: x/A y/A;B empty;" in text(render_pdf(template, data))
+    assert "none" in text(render_pdf(template, {"units": []}))
+
+
+def test_markdown_table_with_a_loop_stays_one_table():
+    template = "| A | B |\n|---|---|\n{% for r in rows %}\n| {{ r.a }} | {{ r.b }} |\n{% endfor %}\n"
+    body = text(render_pdf(template, {"rows": [{"a": "a|1", "b": ""}, {"a": "a2", "b": "b2"}]}))
+    assert "a|1" in body and "b2" in body
+    assert "---" not in body and "| " not in body
+
+
+def test_newlines_in_a_value_break_lines():
+    for template in ("{{ v }}", "- {{ v }}", "# {{ v }}", "<table><tr><td>{{ v }}</td></tr></table>"):
+        out = render_pdf(template, {"v": "first\r\nsecond"})
+        found = {chunk: y for chunk, _, y in positions(out)}
+        assert found["first"] > found["second"], template
+
+
+def test_code_keeps_the_value_verbatim():
+    body = text(render_pdf("`{{ v }}`\n\n```\n{{ v }}\n```\n", {"v": "**a** <b>"}))
+    assert body.count("**a** <b>") == 2
+
+
+# --------------------------------------------------------------------------
+# Hostile data
+# --------------------------------------------------------------------------
+
+HOSTILE = [
+    '<script>alert(1)</script>',
+    '<img src="http://169.254.169.254/latest/">',
+    '<a href="javascript:alert(1)">x</a>',
+    '<a href="https://evil.example">x</a>',
+    "[x](https://evil.example)",
+    "![x](http://169.254.169.254/latest/)",
+    "<https://evil.example>",
+    "https://evil.example",
+    "**bold** _it_ `code` # h",
+    "| a | b |",
+    "</td></tr></table><h1>x",
+    '" align="right',
+    "&lt;b&gt; &amp; &#60;",
+    "{{ secret }} {% for x in y %} {% line 50 %} {% endkeep %}",
+    "{nb} {page} {pages}",
+    "\ue0000\ue001 \ue002",
+    "\\1 \\g<0>",
+]
+
+
+@pytest.mark.parametrize("value", HOSTILE)
+def test_data_is_printed_never_interpreted(value):
+    template = (
+        "{{ v }}\n\n# {{ v }}\n\n- {{ v }}\n\n| {{ v }} |\n|---|\n| {{ v }} |\n\n"
+        "{% keep %}\n{{ v }}\n{% endkeep %}\n"
+    )
+    out = render_pdf(
+        template,
+        {"v": value, "secret": "LEAKED"},
+        options=PdfOptions(header="H {{ v }}", footer="F {{ v }}"),
+    )
+    body = squeezed(text(out))
+    if "\ue000" not in value:  # no glyph for those in the font
+        assert body.count(squeezed(value)) == 8
+    assert "LEAKED" not in body
+    assert links(out) == []
+    assert b"/Subtype /Image" not in out
+
+
+def test_static_template_link_survives_with_a_value_as_its_text():
+    out = render_pdf("[{{ v }}](https://example.com/a)", {"v": "](https://evil.example)"})
+    assert {link["/A"]["/URI"] for link in links(out)} == {"https://example.com/a"}
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "x\n[a]({{ v }})",
+        "x\n[a](https://example.com/{{ v }})",
+        'x\n<p align="{{ v }}">a</p>',
+        "x\n<!-- {{ v }} -->",
+        "x\n<script>{{ v }}</script>",
+    ],
+)
+def test_a_value_outside_printed_text_is_an_error(template):
+    with pytest.raises(TemplateError) as caught:
+        render_pdf(template, {"v": "https://evil.example"})
+    assert caught.value.line == 2
+
+
+def test_control_characters_and_surrogates_do_not_break_rendering():
+    body = text(render_pdf("{{ v }}", {"v": "a\x00b\ud800c\x1b\u2028d"}))
+    assert body.startswith("a") and "d" in body
+
+
+def test_very_long_values():
+    word = "Ж" * 20_000
+    out = render_pdf("{{ v }}", {"v": word})
+    assert len(pages(out)) > 1
+    assert text(out).count("Ж") == 20_000
+    cell = "<table><tr><td width=\"40%\">{{ v }}</td><td width=\"60%\">b</td></tr></table>"
+    assert text(render_pdf(cell, {"v": "Ж" * 300})).count("Ж") == 300
+
+
+def test_a_row_taller_than_a_page_is_a_typed_error():
+    """fpdf2 does not split a row; a clipped record would be worse."""
+    with pytest.raises(LayoutError):
+        render_pdf("<table><tr><td>{{ v }}</td></tr></table>", {"v": "слово " * 5000})
+
+
+def test_no_attribute_access_calls_or_foreign_types():
+    class Thing:
+        secret = "LEAKED"
+
+        def __str__(self):
+            raise AssertionError("must not be called")
+
+        def __bool__(self):
+            raise AssertionError("must not be called")
+
+    Row = namedtuple("Row", "name")
+    for template, data in [
+        ("{{ v.secret }}", {"v": Thing()}),
+        ("{{ v.__class__ }}", {"v": "text"}),
+        ("{{ v.name }}", {"v": Row("x")}),
+        ("{{ v }}", {"v": Thing()}),
+        ("{% if v %}x{% endif %}", {"v": Thing()}),
+        ("{{ v }}", {"v": None}),
+        ("{{ v }}", {"v": True}),
+        ("{{ v }}", {"v": datetime(2027, 1, 1)}),
+        ("{{ v }}", {"v": ["a"]}),
+        ("{% for x in v %}x{% endfor %}", {"v": "text"}),
+        ("{% for x in v %}x{% endfor %}", {"v": {"a": 1}}),
+    ]:
+        with pytest.raises(TemplateError):
+            render_pdf(template, data)
+
+
+# --------------------------------------------------------------------------
+# Template errors
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "template, line, message",
+    [
+        ("a\n\n{{ missing }}", 3, "unknown name 'missing'"),
+        ("{{ voter.name }}\n{{ voter.missing }}", 2, "unknown name 'voter.missing'"),
+        ("{% if missing %}{% endif %}", 1, "unknown name 'missing'"),
+        ("{% for v in rows %}\n{{ v.b }}{% endfor %}", 2, "unknown name 'v.b'"),
+        ("{% for v in rows %}{% endfor %}\n{{ v.a }}", 2, "unknown name 'v'"),
+        ("a\n{{ voter.name", 2, "not closed"),
+        ("{{ voter\n.name }}", 1, "not closed"),
+        ("a\n{{ 1 + 1 }}", 2, "not a plain name"),
+        ("{{ voter.name|upper }}", 1, "not a plain name"),
+        ("{{ voter.name() }}", 1, "not a plain name"),
+        ("{{ }}", 1, "not a plain name"),
+        ("a\n{% include x %}", 2, "unknown tag"),
+        ("{% if voter.name == 'x' %}{% endif %}", 1, "unknown tag"),
+        ("{% %}", 1, "unknown tag"),
+        ("a\n{% if voter %}b", 2, "never closed"),
+        ("a\n{% endfor %}", 2, "does not close"),
+        ("{% if voter %}\n{% endfor %}", 2, "does not close"),
+        ("{% else %}", 1, "without an open"),
+        ("{% if voter %}{% else %}\n{% else %}{% endif %}", 2, "without an open"),
+        ("{% keep %}{% keep %}{% endkeep %}{% endkeep %}", 1, "inside 'keep'"),
+        ("{% line 0 %}", 1, "mm"),
+        ("{% line 191 %}", 1, "mm"),
+        ("a\n\ue000", 2, "reserved"),
+        ("<div>{% keep %}b{% endkeep %}</div>", None, "top level"),
+        ("<td>a</td>", None, "outside a table row"),
+        ("<table><tr><td>a<td>b</tr></table>", None, "inside an open"),
+        ("<table><tr><td>a</tr></table>", None, "not closed"),
+        ("<table>a<tr><td>b</td></tr></table>", None, "outside its cells"),
+        ('<table><tr><td width="9">b</td></tr></table>', None, "percentage"),
+    ],
+)
+def test_template_errors_name_the_line(template, line, message):
+    with pytest.raises(TemplateError, match=re.escape(message)) as caught:
+        render_pdf(template, {"voter": {"name": "x"}, "rows": [{"a": "1"}]})
+    assert caught.value.line == line
+    assert not isinstance(caught.value, LayoutError)
+
+
+def test_header_and_footer_errors_say_which():
+    for field in ("header", "footer"):
+        with pytest.raises(TemplateError, match=f"^{field} line 1: unknown name 'x'"):
+            render_pdf("a", {}, options=PdfOptions(**{field: "{{ x }}"}))
+
+
+def test_options_are_validated():
+    for bad in (
+        {"orientation": "sideways"},
+        {"creation_date": datetime(2027, 1, 1)},
+        {"base_font_size": 0},
+    ):
+        with pytest.raises(ValueError):
+            PdfOptions(**bad)
+
+
+# --------------------------------------------------------------------------
+# Layout
+# --------------------------------------------------------------------------
+
+
+def test_header_row_repeats_on_every_page_of_a_table():
+    out = render_pdf(BALLOT, ballot_data(rows=60))
+    found = pages(out)
+    assert len(found) >= 3
+    for page in found:
+        assert "Against" in page
+    for n in range(1, 61):
+        assert len(re.findall(rf"Вопрос {n}\b", "\n".join(found))) == 1
+
+
+def test_markdown_table_repeats_its_header_too():
+    template = "| Name | N |\n|---|---|\n{% for r in rows %}\n| {{ r }} | x |\n{% endfor %}\n"
+    found = pages(render_pdf(template, {"rows": [f"row {n}" for n in range(120)]}))
+    assert len(found) > 1
+    assert all("Name" in page for page in found)
+
+
+def test_a_table_without_th_repeats_nothing():
+    template = "<table>{% for r in rows %}<tr><td>{{ r }}</td></tr>{% endfor %}</table>"
+    body = text(render_pdf(template, {"rows": ["first", *["row"] * 120]}))
+    assert body.count("first") == 1
+
+
+def test_column_widths_follow_the_template():
+    found = {chunk: x for chunk, x, _ in positions(render_pdf(
+        '<table><tr><td width="10%">a</td><td width="70%">b</td><td width="20%">c</td></tr></table>', {}
+    ))}
+    usable = 190 * 72 / 25.4
+    assert found["b"] - found["a"] == pytest.approx(0.1 * usable, abs=0.5)
+    assert found["c"] - found["b"] == pytest.approx(0.7 * usable, abs=0.5)
+
+
+def test_page_x_of_y_in_the_hosts_words():
+    options = PdfOptions(header="Form {{ org }}", footer="Стр. {page} из {pages}")
+    found = pages(render_pdf(BALLOT, ballot_data(rows=60), options=options))
+    for number, page in enumerate(found, 1):
+        assert f"Стр. {number} из {len(found)}" in page
+        assert "Form Товарищество «Пример»" in page
+
+
+def test_default_footer_is_the_page_number_and_can_be_off():
+    template = "{% for r in rows %}\nline\n\n{% endfor %}"
+    data = {"rows": ["x"] * 100}
+    found = pages(render_pdf(template, data))
+    assert [page.split()[-1] for page in found] == [str(n) for n in range(1, len(found) + 1)]
+    assert set(text(render_pdf(template, data, options=PdfOptions(footer=""))).split()) == {"line"}
+
+
+def test_long_running_text_wraps_and_does_not_meet_the_body():
+    long = "слово " * 60
+    options = PdfOptions(header=long, footer=long)
+    out = render_pdf("{% for r in rows %}\nBODY\n\n{% endfor %}", {"rows": ["x"] * 100}, options=options)
+    assert text(out).count("BODY") == 100
+    for page in range(len(pages(out))):
+        found = positions(out, page)
+        body = [y for chunk, _, y in found if "BODY" in chunk]
+        running = [y for chunk, _, y in found if "слово" in chunk]
+        assert running and not [y for y in running if min(body) - 5 < y < max(body) + 5]
+        assert min(running) > 0
+    with pytest.raises(LayoutError):
+        render_pdf("a", {}, options=PdfOptions(header="слово " * 2000))
+
+
+def test_signature_line_has_the_asked_length():
+    for size in (8, 11):
+        out = render_pdf("{% line 60 %}|", {}, options=PdfOptions(base_font_size=size))
+        run = re.search("_+", text(out)).group()
+        assert 60 <= len(run) * size / 2 * 25.4 / 72 < 62
+
+
+def test_keep_moves_the_whole_block_to_the_next_page():
+    template = (
+        "{% for r in rows %}\nfiller\n\n{% endfor %}\n"
+        "{% keep %}\nSignature {% line 50 %}\n\nRepresentative {% line 50 %}\n\nLAST\n{% endkeep %}\n"
+    )
+    moved = 0
+    for rows in range(20, 60):
+        found = pages(render_pdf(template, {"rows": ["x"] * rows}))
+        holding = [n for n, page in enumerate(found) if "Signature" in page or "LAST" in page]
+        assert len(holding) == 1, rows
+        moved += "filler" not in found[holding[0]]
+    assert moved > 1  # the sweep did cross a page end
+
+
+def test_keep_taller_than_a_page_flows_on():
+    template = "a\n{% keep %}\n{% for r in rows %}\nfiller\n\n{% endfor %}\n{% endkeep %}\nz"
+    assert text(render_pdf(template, {"rows": ["x"] * 150})).count("filler") == 150
+
+
+def test_landscape():
+    page = pypdf.PdfReader(
+        io.BytesIO(render_pdf("{% line 277 %}", {}, options=PdfOptions(orientation="landscape")))
+    ).pages[0]
+    assert page.mediabox.width > page.mediabox.height
+
+
+def test_base_font_size_scales_the_body():
+    template = "# h\n\n{{ v }}\n"
+    data = {"v": "слово " * 3000}
+    small = render_pdf(template, data, options=PdfOptions(base_font_size=8))
+    assert len(pages(small)) < len(pages(render_pdf(template, data)))
+
+
+def test_empty_template():
+    assert len(pages(render_pdf("", {}))) == 1
+
+
+# --------------------------------------------------------------------------
+# Reproducibility
+# --------------------------------------------------------------------------
+
+_HASH_IN_A_NEW_PROCESS = """
+import datetime, hashlib, sys
+import fpdf.fpdf
+# A different "now" and a different hash seed in every process.
+class Any(type):
+    def __instancecheck__(cls, value):
+        return isinstance(value, datetime.datetime)
+class Clock(datetime.datetime, metaclass=Any):
+    @classmethod
+    def now(cls, tz=None):
+        return super().now(tz) + datetime.timedelta(days=int(sys.argv[1]))
+fpdf.fpdf.datetime = Clock
+from stapel_docs.tests.test_render import BALLOT, ballot_data
+from stapel_docs.render import PdfOptions, render_pdf
+out = render_pdf(BALLOT, ballot_data(rows=60), options=PdfOptions(title="Ballot", footer="{page}/{pages}"))
+print(hashlib.sha256(out).hexdigest())
+"""
+
+
+def test_same_input_gives_the_same_bytes_across_processes_and_time():
+    hashes = {
+        subprocess.run(
+            [sys.executable, "-c", _HASH_IN_A_NEW_PROCESS, day],
+            capture_output=True, text=True, check=True,
+            cwd=os.path.dirname(sys.executable),
+            env={**os.environ, "PYTHONHASHSEED": day, "TZ": zone},
+        ).stdout.strip()
+        for day, zone in (("1", "UTC"), ("400", "Asia/Tokyo"))
+    }
+    options = PdfOptions(title="Ballot", footer="{page}/{pages}")
+    here = render_pdf(BALLOT, ballot_data(rows=60), options=options)
+    assert hashes == {hashlib.sha256(here).hexdigest()}
+
+
+def test_creation_date_is_the_hosts_or_a_fixed_one():
+    def stamped(**kwargs):
+        out = render_pdf("a", {}, options=PdfOptions(title="Имя", **kwargs))
+        metadata = pypdf.PdfReader(io.BytesIO(out)).metadata
+        assert metadata.title == "Имя"
+        return metadata.creation_date
+
+    assert stamped().year == 1970
+    when = datetime(2027, 2, 10, 12, 30, tzinfo=timezone(timedelta(hours=3)))
+    assert stamped(creation_date=when) == when
+
+
+# --------------------------------------------------------------------------
+# Packaging
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("module", ["fpdf", "markdown"])
+def test_missing_extra_is_the_exporters_error(module, monkeypatch):
+    monkeypatch.setitem(sys.modules, module, None)
+    with pytest.raises(ExporterUnavailable):
+        render_pdf("a", {})
+
+
+def test_renders_without_django():
+    code = (
+        "import sys\n"
+        "from stapel_docs.render import render_pdf\n"
+        "assert 'fpdf' not in sys.modules and 'markdown' not in sys.modules\n"
+        "assert render_pdf('{{ a }}', {'a': 'b'}).startswith(b'%PDF')\n"
+        "assert not [m for m in sys.modules if m.split('.')[0] == 'django']\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "DJANGO_SETTINGS_MODULE"}
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env,
+        cwd=os.path.dirname(sys.executable),
+    )
+    assert result.returncode == 0, result.stderr
