@@ -28,7 +28,7 @@ pip install stapel-docs
 | Python | `>=3.11` (3.11, 3.12, 3.13) |
 | HTTP operations | 49 |
 | Config axes | 2 |
-| Usage surface | 98 |
+| Usage surface | 99 |
 | Extension points | 7 |
 | Error codes | 98 |
 | Fleet dependencies | [`stapel-auth`](https://github.com/usestapel/stapel-auth) (optional) · [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-workspaces`](https://github.com/usestapel/stapel-workspaces) (optional) |
@@ -125,6 +125,14 @@ pango/cairo to install. A document body is user input on its way to an HTML
 renderer, so it is sanitized to an allowlist first — images are dropped
 before the renderer can fetch them, scripts and styles lose their content,
 and only `http(s)`/`mailto` links become annotations.
+
+## Printable forms
+
+`stapel_docs.render.render_pdf(template, data, options=...)` renders a
+host-owned template (Markdown, tables, loops, optional blocks, signature
+lines) with untrusted data to PDF bytes: repeated table headers, column
+widths, "page X of Y", identical bytes for identical input. It needs the
+`[pdf]` extra and nothing from Django. Syntax and limits: `MODULE.md`.
 
 ## Ingest
 

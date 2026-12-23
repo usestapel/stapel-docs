@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased]
+
+Minor. Additive; no migration, no new dependency.
+
+### Added — `render.render_pdf`: a host template with data to PDF
+
+- `stapel_docs.render.render_pdf(template, data, *, options=None) -> bytes`,
+  `PdfOptions`, `TemplateError`, `LayoutError`. A plain function that works
+  without Django; needs the `[pdf]` extra (`ExporterUnavailable` without it).
+- Template: Markdown plus the exporter's HTML subset, with `{{ name }}`,
+  `for`, `if`/`else`, `keep` (do not split across pages) and `line MM` (a
+  line to sign on). Column widths in percent, table headers repeated on every
+  page, header/footer text with `{page}` and `{pages}`, A4 portrait or
+  landscape.
+- Data is printed as text only: values bypass the Markdown parser and are
+  escaped into the sanitized output. An unknown name is an error naming the
+  template line.
+- Same template, data and options give the same bytes.
+
+`PdfExporter` output is unchanged.
+
 ## [0.11.1] — 2026-12-09
 
 Patch. Requires stapel-core 0.103.0 (request-scoped delegation context).

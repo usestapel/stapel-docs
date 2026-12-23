@@ -281,6 +281,70 @@ pure-python. Missing `markdown` raises `ExporterUnavailable` (503) rather
 than falling back to the pre-0.4.1 verbatim print — a PDF full of literal
 `#` and `**` is indistinguishable from a rendered one at the point of use.
 
+### Printable forms — `render.render_pdf`
+
+A plain function, not a setting: a host-owned template plus data in, PDF
+bytes out. No models, no `INSTALLED_APPS`, no Django import; extra `[pdf]`
+(missing → `ExporterUnavailable`). It shares the exporter's fonts,
+sanitizer and `write_html` styles.
+
+```python
+from stapel_docs.render import PdfOptions, render_pdf
+
+TEMPLATE = """
+# {{ title }}
+
+<table>
+<tr><th width="10%">No.</th><th width="75%">Item</th><th width="15%">For</th></tr>
+{% for item in items %}
+<tr><td>{{ item.number }}</td><td>{{ item.text }}</td>
+<td align="center">{% if item.voted_for %}☒{% else %}☐{% endif %}</td></tr>
+{% endfor %}
+</table>
+
+{% keep %}
+Signature {% line 60 %} Date {% line 30 %}
+{% endkeep %}
+"""
+
+pdf = render_pdf(
+    TEMPLATE,
+    {"title": "Ballot", "items": [{"number": 1, "text": "Budget", "voted_for": True}]},
+    options=PdfOptions(title="Ballot", footer="Page {page} of {pages}"),
+)
+```
+
+- **Template** = Markdown + the exporter's HTML subset + these tags:
+  `{{ dotted.name }}`, `{% for x in list %}`/`{% endfor %}`,
+  `{% if name %}`/`{% if not name %}`/`{% else %}`/`{% endif %}`,
+  `{% keep %}`/`{% endkeep %}` (never split across pages; top level only),
+  `{% line MM %}` (a line to write on). Each tag opens and closes on one
+  line. There are no expressions, filters, calls or attribute access: compute in the
+  host, pass the result. `if` uses Python truth, so `0` is false. Also
+  allowed here: `align` on paragraphs and headings, and `width="N%"` on
+  cells — set it on every cell of the first row or on none.
+- **Data is untrusted.** A value is printed as text wherever it stands: it
+  never reaches the Markdown parser, is escaped after sanitizing, and
+  cannot become a link, an image, markup or another placeholder. A newline
+  in it breaks the line. Values are `str`, `int`, `float`, `Decimal`; format
+  dates and booleans in the host; `None` may only be tested with `if`.
+- **Errors.** `TemplateError` (`.line`, `.source`): syntax, unknown name,
+  unprintable value, a placeholder in an attribute, link target or comment.
+  `LayoutError`, its subclass: content that cannot be laid out — a table row
+  taller than a page (fpdf2 does not split rows), which a long value can
+  cause. Bound free text that goes into cells.
+- **Options** (`PdfOptions`): `title`, `orientation` (A4 `portrait` |
+  `landscape`), `header`, `footer` (plain text, wrapped; same value and `if`
+  tags plus `{page}`/`{pages}`), `creation_date`, `base_font_size`.
+- **Reproducible.** Same template, data and options → same bytes, under the
+  same fpdf2, fonttools and Python-Markdown. Without `creation_date` a fixed
+  1970-01-01 is stamped; pass an aware datetime to record a real one. Across
+  dependency upgrades compare text, not hashes.
+- **Tables.** A first row of `<th>` repeats on every page. A cell holds one
+  run of text: `<br>` works, bold/italic apply only to a whole cell.
+- **Not covered:** images, and characters DejaVu lacks (emoji, CJK), which
+  print as an empty box.
+
 ### Ingest — `docs.create_document` + `INGEST` (**merge**)
 
 Canonical path: product glue calls the `docs.create_document` comm

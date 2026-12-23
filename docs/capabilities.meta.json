@@ -86,6 +86,10 @@
     },
     {
       "select": "functions",
+      "path": "render.py"
+    },
+    {
+      "select": "functions",
       "path": "authz.py"
     },
     {
@@ -352,6 +356,10 @@
     "get_exporter": {
       "kind": "factory",
       "intent": "Instantiate the exporter registered for a format (builtins + EXPORTERS overlay) or raise ExportFormatUnknown — the dispatch any custom export endpoint or batch job goes through."
+    },
+    "render_pdf": {
+      "kind": "factory",
+      "intent": "Host template + untrusted data -> reproducible PDF bytes (forms, ballots, registers). Needs no Django; values are only ever text. Instead of driving fpdf2 in the host."
     },
     "with_stars": {
       "kind": "factory",

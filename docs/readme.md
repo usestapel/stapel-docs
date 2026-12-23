@@ -87,6 +87,14 @@ renderer, so it is sanitized to an allowlist first — images are dropped
 before the renderer can fetch them, scripts and styles lose their content,
 and only `http(s)`/`mailto` links become annotations.
 
+## Printable forms
+
+`stapel_docs.render.render_pdf(template, data, options=...)` renders a
+host-owned template (Markdown, tables, loops, optional blocks, signature
+lines) with untrusted data to PDF bytes: repeated table headers, column
+widths, "page X of Y", identical bytes for identical input. It needs the
+`[pdf]` extra and nothing from Django. Syntax and limits: `MODULE.md`.
+
 ## Ingest
 
 Product glue dumps content in with one comm call — no HTTP, no import:

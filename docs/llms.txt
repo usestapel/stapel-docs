@@ -2,7 +2,7 @@
 
 Google-Drive-style workspace documents: a folder tree, one-entity-per-type documents over an open type registry, content-addressed snapshot storage with an update journal and revision history, optimistic-lock editing (v1), trash with irreversible purge, a swappable object-storage seam, comm ingest (docs.create_document) and registry-driven export (PDF built in).
 
-Contract: axes 2 · surface 98 · extension points 7 · operations 49 · error codes 98.
+Contract: axes 2 · surface 99 · extension points 7 · operations 49 · error codes 98.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -189,6 +189,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Register (or replace) a document type at runtime — the programmatic equivalent of the DOC_TYPES settings overlay for apps that register from AppConfig.ready(). Mutating BUILTIN_DOC_TYPES reaches the same map from the wrong side and loses to the overlay.
 - render — stapel_docs.thumbnails.render
   Resize image bytes so the longest edge fits a tier, as JPEG (alpha composited onto white, never upscaled). Raises ThumbnailsUnavailable without Pillow and ThumbnailSourceUnusable for bytes it cannot decode — a caller's bad input is a 400, not a 500.
+- render_pdf — stapel_docs.render.render_pdf
+  Host template + untrusted data -> reproducible PDF bytes (forms, ballots, registers). Needs no Django; values are only ever text. Instead of driving fpdf2 in the host.
 - reset_storage_cache — stapel_docs.storage.reset_storage_cache
   Drop the memoized backend so the next get_storage() re-resolves the STORAGE setting — the supported way to make an override_settings block take effect. Overwhelmingly a test-harness concern.
 - resource_limit — stapel_docs.services.resource_limit
