@@ -26,7 +26,7 @@ Minor. Additive; no migration, no new dependency.
   fonttools, Python-Markdown, Python and zlib versions.
 - Known limit: fpdf2 has no exception types for layout failures, so
   `LayoutError` is recognised by message text. Tested with fpdf2 2.8.1 and
-  2.9.0; the requirement (`fpdf2>=2.8`) sets no upper bound.
+  2.9.0; the `pdf` and `all` extras cap it (`fpdf2>=2.8,<3`).
 
 `PdfExporter` output is unchanged.
 

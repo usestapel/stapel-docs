@@ -80,7 +80,7 @@ s3 = ["boto3>=1.26"]
 # ExporterUnavailable (-> 503) rather than degrading to the pre-0.4.1
 # verbatim print, so a partial install is visible instead of silently
 # producing PDFs full of literal `#` and `**`.
-pdf = ["fpdf2>=2.8", "markdown>=3.4"]
+pdf = ["fpdf2>=2.8,<3", "markdown>=3.4"]
 # Server-side image thumbnails (drive wave, 0.5.0). Optional on purpose: a
 # deployment that never previews images should not carry an image codec, and
 # its absence is a visible 503 on the thumbnail endpoint rather than a
@@ -103,7 +103,7 @@ crdt = ["pycrdt>=0.12,<0.15"]
 realtime = ["stapel-realtime[channels]>=0.1.2,<1.0"]
 all = [
     "boto3>=1.26",
-    "fpdf2>=2.8",
+    "fpdf2>=2.8,<3",
     "markdown>=3.4",
     "Pillow>=10",
     "pycrdt>=0.12,<0.15",
