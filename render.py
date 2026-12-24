@@ -4,13 +4,22 @@ A plain function: no models, no settings, no request, no
 ``INSTALLED_APPS`` entry. Needs the ``[pdf]`` extra, imported on call.
 
 The template is host code: Markdown plus the HTML subset the PDF exporter
-renders, plus these tags (nothing else is evaluated):
+renders, plus a fixed subset of Jinja syntax (nothing else is accepted):
 
-    {{ name }}  {{ row.name }}                  a value
-    {% for row in rows %} ... {% endfor %}      repeat over a list
-    {% if name %} ... {% else %} ... {% endif %}    also {% if not name %}
-    {% keep %} ... {% endkeep %}                do not split across pages
-    {% line 60 %}                               a blank line to sign on, 60 mm
+    {{ name }}  {{ row.name }}                      a value
+    {{ "x" if CONDITION else "y" }}                 one of two literals
+    {% for row in rows %} ... {% endfor %}          repeat over a list
+    {% if CONDITION %} ... {% else %} ... {% endif %}
+    {# comment #}
+
+    CONDITION:  name  |  not name  |  name == "x"  |  name != "x"
+
+and two constructs for forms:
+
+    <span class="sig" data-mm="60"></span>          a line to sign on, 60 mm
+    <div class="keep">                              do not split across pages;
+    ...                                             both tags alone on their
+    </div>                                          lines, Markdown inside
 
 The data is untrusted text. Values never pass through the Markdown parser:
 an opaque token does, and the escaped value replaces it while the
@@ -103,29 +112,52 @@ class PdfOptions:
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _PATH = rf"{_NAME}(?:\.{_NAME})*"
-_TAG = re.compile(r"\{\{(?P<value>[^\n]*?)\}\}|\{%(?P<block>[^\n]*?)%\}")
-_OPENER = re.compile(r"\{\{|\{%")
+_STRING = r"\"[^\"\\\n]*\"|'[^'\\\n]*'"
+_CONDITION = (
+    rf"(?:(?P<negate>not)\s+(?P<negated>{_PATH})"
+    rf"|(?P<path>{_PATH})(?:\s*(?P<op>==|!=)\s*(?P<literal>{_STRING}))?)"
+)
+_TAG = re.compile(
+    r"\{\{(?P<value>[^\n]*?)\}\}|\{%(?P<block>[^\n]*?)%\}|\{#(?P<comment>.*?)#\}", re.DOTALL
+)
+_OPENER = re.compile(r"\{\{|\{%|\{#")
 _VALUE = re.compile(rf"\s*({_PATH})\s*")
 _FOR = re.compile(rf"for\s+({_NAME})\s+in\s+({_PATH})")
-_IF = re.compile(rf"if\s+(not\s+)?({_PATH})")
-_LINE = re.compile(r"line\s+([0-9]{1,3})")
+_IF = re.compile(rf"if\s+{_CONDITION}")
+_CHOICE = re.compile(
+    rf"\s*(?P<then>{_STRING})\s+if\s+{_CONDITION}\s+else\s+(?P<other>{_STRING})\s*"
+)
 
 # Private-use characters that frame a token in the Markdown source.
 _OPEN, _CLOSE = "\ue000", "\ue001"
 _KEEP_ON, _KEEP_OFF = "\ue002", "\ue003"
 _RESERVED = re.compile("[\ue000-\ue003]")
 _TOKEN = re.compile(f"{_OPEN}([0-9]+){_CLOSE}")
+_KEEP_BLOCK = re.compile(
+    r"^[ \t]*<div class=\"keep\">[ \t]*\n(.*?)^[ \t]*</div>[ \t]*$", re.DOTALL | re.MULTILINE
+)
+
+
+def _condition(match: re.Match) -> dict[str, Any]:
+    """The `_Node` fields of a matched ``_CONDITION``."""
+    literal = match["literal"]
+    return {
+        "path": match["negated"] or match["path"],
+        "negate": bool(match["negate"]) or match["op"] == "!=",
+        "literal": None if literal is None else literal[1:-1],
+    }
 
 
 @dataclass
 class _Node:
-    kind: str  # root | text | value | for | if | keep | line
+    kind: str  # root | text | value | choice | for | if
     line: int = 0
     text: str = ""
     path: str = ""
     var: str = ""
     negate: bool = False
-    mm: int = 0
+    literal: str | None = None  # compared with the value, when given
+    choices: tuple[str, str] = ("", "")
     body: list["_Node"] = field(default_factory=list)
     orelse: list["_Node"] | None = None
 
@@ -172,25 +204,30 @@ def _parse(source: str, name: str) -> _Node:
         at = opener.start()
         match = _TAG.match(source, at)
         if match is None:
-            fail(f"'{opener.group()}' is not closed on its line", at)
+            fail(f"'{opener.group()}' is not closed" + ("" if opener.group() == "{#" else " on its line"), at)
         start, end = match.span()
         line = line_at(at)
-        if match["value"] is not None:
-            path = _VALUE.fullmatch(match["value"])
-            if path is None:
-                fail(f"'{match.group()}' is not a plain name or dotted path", at)
-            node = _Node("value", line, path=path[1])
-        else:
-            node = _parse_block(match["block"].strip(), line, stack, fail, at)
-            if match["block"].split()[:1] != ["line"]:
-                start, end = _standalone(source, start, end)
+        if match["value"] is None:
+            start, end = _standalone(source, start, end)
         if source[pos:start]:
             add(_Node("text", text=source[pos:start]))
+        if match["comment"] is not None:
+            pos = end
+            continue
+        if match["value"] is None:
+            node = _parse_block(match["block"].strip(), line, stack, fail, at)
+        elif path := _VALUE.fullmatch(match["value"]):
+            node = _Node("value", line, path=path[1])
+        elif choice := _CHOICE.fullmatch(match["value"]):
+            choices = (choice["then"][1:-1], choice["other"][1:-1])
+            node = _Node("choice", line, choices=choices, **_condition(choice))
+        else:
+            fail(f"'{match.group()}' is not a plain name or \"x\" if name else \"y\"", at)
         if node is None:  # a closing tag
             stack.pop()
         elif node.kind != "else":
             add(node)
-            if node.kind in ("for", "if", "keep"):
+            if node.kind in ("for", "if"):
                 stack.append(node)
         else:
             stack[-1].orelse = []
@@ -209,18 +246,12 @@ def _parse_block(text: str, line: int, stack: list[_Node], fail, at: int) -> _No
     if match := _FOR.fullmatch(text):
         return _Node("for", line, var=match[1], path=match[2])
     if match := _IF.fullmatch(text):
-        return _Node("if", line, negate=bool(match[1]), path=match[2])
-    if match := _LINE.fullmatch(text):
-        return _Node("line", line, mm=int(match[1]))
-    if text == "keep":
-        if any(node.kind == "keep" for node in stack):
-            fail("'keep' inside 'keep'", at)
-        return _Node("keep", line)
+        return _Node("if", line, **_condition(match))
     if text == "else":
         if top.kind != "if" or top.orelse is not None:
             fail("'else' without an open 'if'", at)
         return _Node("else", line)
-    if text in ("endfor", "endif", "endkeep"):
+    if text in ("endfor", "endif"):
         if top.kind != text[3:]:
             fail(f"'{text}' does not close the open block ('{top.kind}')", at)
         return None
@@ -251,11 +282,9 @@ class _Value:
 class _Filler:
     """Walk the tree with the data; collect values, emit tokens."""
 
-    def __init__(self, name: str, *, font_size: float, width_mm: float) -> None:
+    def __init__(self, name: str) -> None:
         self.name = name
         self.values: list[_Value] = []
-        self._font_size = font_size
-        self._width_mm = width_mm
 
     def fill(self, nodes: list[_Node], scope: dict[str, Any] | Mapping[str, Any]) -> str:
         return "".join(self._node(node, scope) for node in nodes)
@@ -273,16 +302,13 @@ class _Filler:
         if node.kind == "value":
             text = self._text(self._resolve(node, scope), node)
             return self._token(text, node, node.path)
-        if node.kind == "line":
-            return self._blank_line(node)
-        if node.kind == "keep":
-            body = self.fill(node.body, scope)
-            return f"\n\n{_KEEP_ON}\n\n{body}\n\n{_KEEP_OFF}\n\n"
-        value = self._resolve(node, scope)
+        if node.kind == "choice":
+            text = node.choices[0 if self._holds(node, scope) else 1]
+            return self._token(_clean(text), node, node.path)
         if node.kind == "if":
-            if self._truth(value, node) != node.negate:
-                return self.fill(node.body, scope)
-            return self.fill(node.orelse or [], scope)
+            branch = node.body if self._holds(node, scope) else node.orelse or []
+            return self.fill(branch, scope)
+        value = self._resolve(node, scope)
         if not isinstance(value, (list, tuple)):
             self._fail(f"'{node.path}' is not a list or tuple", node)
         return "".join(
@@ -303,10 +329,21 @@ class _Filler:
             value = value[part]
         return value
 
-    def _truth(self, value: Any, node: _Node) -> bool:
-        if value is None or isinstance(value, (bool, int, float, Decimal, str, list, tuple, Mapping)):
-            return bool(value)
-        self._fail(f"'{node.path}' has unsupported type {type(value).__name__}", node)
+    def _holds(self, node: _Node, scope) -> bool:
+        value = self._resolve(node, scope)
+        if node.literal is not None:
+            # A number compared with text is always false in Jinja, i.e. a
+            # silently wrong box on a form.
+            if value is not None and not isinstance(value, str):
+                self._fail(f"'{node.path}' is {type(value).__name__}, compared with text", node)
+            holds = value is not None and str.__str__(value) == node.literal
+        elif value is None or isinstance(
+            value, (bool, int, float, Decimal, str, list, tuple, Mapping)
+        ):
+            holds = bool(value)
+        else:
+            self._fail(f"'{node.path}' has unsupported type {type(value).__name__}", node)
+        return holds != node.negate
 
     def _text(self, value: Any, node: _Node) -> str:
         if isinstance(value, str):
@@ -322,14 +359,6 @@ class _Filler:
             node,
         )
 
-    def _blank_line(self, node: _Node) -> str:
-        if not 0 < node.mm <= self._width_mm:
-            self._fail(f"'line' must be 1..{self._width_mm:g} mm", node)
-        # An underscore run: joined glyphs, no break opportunity inside, and
-        # it flows with the label like a word.
-        glyph_mm = _UNDERSCORE_EM * self._font_size * 25.4 / 72
-        return self._token("_" * math.ceil(node.mm / glyph_mm), node, "line")
-
 
 # --------------------------------------------------------------------------
 # Markdown HTML with tokens -> sanitized HTML with escaped values
@@ -342,6 +371,12 @@ _CELL_BREAKS = frozenset({"p", "li", "ul", "ol", "blockquote", "pre", "hr"})
 _WIDTH = re.compile(r"([0-9]{1,3}(?:\.[0-9]+)?)%")
 
 
+_KEEP_RULE = (
+    '<div class="keep"> and its </div> must each be alone on a line, '
+    "at the top level and not nested"
+)
+
+
 class _TemplateSanitizer(_HtmlSanitizer):
     """The exporter's allowlist, plus what a host template may use.
 
@@ -350,20 +385,26 @@ class _TemplateSanitizer(_HtmlSanitizer):
     - Lets a template set ``align`` on paragraphs and headings and a
       percentage ``width`` on cells.
     - Left-aligns cells the template does not align.
+    - Shares the width left over by the sized columns among the others.
     - Flattens cells: fpdf2 takes one run of text per cell. Breaks become
       newlines, and bold/italic survive when they cover the whole cell.
-    - Cuts the output at ``keep`` markers.
+    - Draws ``<span class="sig">`` as a line.
+    - Cuts the output at the markers of a ``keep`` block.
     """
 
-    def __init__(self, values: list[_Value]) -> None:
+    def __init__(self, values: list[_Value], *, font_size: float, width_mm: float) -> None:
         super().__init__()
         self._values = values
+        self._font_size = font_size
+        self._width_mm = width_mm
         self._placed: set[int] = set()
         self._segments: list[tuple[bool, str]] = []
         self._keep = False
         self._cell: str | None = None
         self._runs: list[tuple[str, frozenset[str]]] = []
         self._emphasis: list[str] = []
+        # First row of the open table: (index in _out, columns, percent).
+        self._first_row: list[tuple[int, int, float | None]] | None = None
 
     def segments(self) -> list[tuple[bool, str]]:
         """``(keep together, html)`` in order; call after ``close()``."""
@@ -397,6 +438,12 @@ class _TemplateSanitizer(_HtmlSanitizer):
                 )
         if self._muted or tag in _DROP_CONTENT_TAGS:
             super().handle_starttag(tag, attrs)
+        elif tag == "span" and dict(attrs).get("class") == "sig":
+            self._signature(dict(attrs).get("data-mm") or "")
+            if self._cell is None:
+                self._stack.append((tag, False))
+        elif tag == "div" and dict(attrs).get("class") == "keep":
+            raise TemplateError(_KEEP_RULE)
         elif self._cell is not None:
             self._start_in_cell(tag, attrs)
         elif tag in _CELL_TAGS:
@@ -404,8 +451,14 @@ class _TemplateSanitizer(_HtmlSanitizer):
                 raise TemplateError(f"<{tag}> outside a table row")
             super().handle_starttag(tag, attrs)
             self._cell, self._runs, self._emphasis = tag, [], []
+            if self._first_row is not None:
+                self._first_row.append((len(self._out) - 1, *self._extent(dict(attrs))))
         else:
             super().handle_starttag(tag, attrs)
+            if tag == "table":
+                self._first_row = []
+            elif tag == "tr" and self._first_row:
+                self._write_widths()
 
     def handle_startendtag(self, tag, attrs):
         if tag in _CELL_TAGS:
@@ -420,6 +473,8 @@ class _TemplateSanitizer(_HtmlSanitizer):
 
     def handle_endtag(self, tag):
         if self._cell is None or self._muted or tag in _DROP_CONTENT_TAGS:
+            if tag in ("tr", "table") and self._first_row and not self._muted:
+                self._write_widths()
             super().handle_endtag(tag)
         elif tag == self._cell:
             self._out.append(self._cell_html())
@@ -438,13 +493,13 @@ class _TemplateSanitizer(_HtmlSanitizer):
             return
         if data.strip() in (_KEEP_ON, _KEEP_OFF):
             if self._stack != [("p", True)] or self._out[-1:] != ["<p>"]:
-                raise TemplateError("'keep' must be at the top level, not inside other markup")
+                raise TemplateError(_KEEP_RULE)
             self._out.pop()
             self._stack[-1] = ("p", False)
             self._cut(data.strip() == _KEEP_ON)
             return
         if _RESERVED.search(_TOKEN.sub("", data)):
-            raise TemplateError("'keep' must be at the top level, not inside other markup")
+            raise TemplateError(_KEEP_RULE)
         open_tags = [tag for tag, _ in self._stack]
         if self._cell is None and "table" in open_tags and data.strip():
             raise TemplateError("text inside a table but outside its cells")
@@ -456,6 +511,14 @@ class _TemplateSanitizer(_HtmlSanitizer):
         self._literal(data[position:])
 
     # -- output -------------------------------------------------------------
+    def _signature(self, mm: str) -> None:
+        if not re.fullmatch("[0-9]{1,3}", mm) or not 0 < int(mm) <= self._width_mm:
+            raise TemplateError(f'data-mm="{mm}" must be 1..{self._width_mm:g}')
+        # An underscore run: joined glyphs, no break opportunity inside, and
+        # it flows with the label like a word.
+        glyph_mm = _UNDERSCORE_EM * self._font_size * 25.4 / 72
+        self._literal("_" * math.ceil(int(mm) / glyph_mm))
+
     def _literal(self, text: str) -> None:
         if self._cell is not None:
             self._run(re.sub(r"\s+", " ", text))
@@ -484,10 +547,36 @@ class _TemplateSanitizer(_HtmlSanitizer):
             match = _WIDTH.fullmatch(given["width"].strip())
             if match is None or not 0 < float(match[1]) <= 100:
                 raise TemplateError(f"<{tag}> width must be a percentage, e.g. width=\"20%\"")
-            out += f' width="{match[0]}"'
         return out
 
     # -- cells --------------------------------------------------------------
+    @staticmethod
+    def _extent(attrs: dict[str, str | None]) -> tuple[int, float | None]:
+        span = attrs.get("colspan") or ""
+        width = attrs.get("width")
+        return (
+            max(1, int(span)) if re.fullmatch("[0-9]{1,3}", span) else 1,
+            None if width is None else float(width.strip().rstrip("%")),
+        )
+
+    def _write_widths(self) -> None:
+        """Put a width on every cell of the first row, if any has one.
+
+        To fpdf2 widths are ratios. 2.8 needs all of them or none and reads
+        whole numbers only, hence thousandths of a percent.
+        """
+        cells, self._first_row = self._first_row or [], None
+        if all(width is None for _, _, width in cells):
+            return
+        unsized = sum(span for _, span, width in cells if width is None)
+        left = 100 - sum(width for _, _, width in cells if width is not None)
+        if unsized and left <= 0:
+            raise TemplateError("column widths leave nothing for the columns without one")
+        for index, span, width in cells:
+            if width is None:
+                width = left * span / unsized
+            self._out[index] = f'{self._out[index][:-1]} width="{round(width * 1000)}%">'
+
     def _run(self, text: str) -> None:
         self._runs.append((text, frozenset(self._emphasis)))
 
@@ -538,7 +627,20 @@ class _TemplateRenderer(PdfExporter):
         self._options = options
         self._header = header
         self._footer = footer
-        self._base_class = _fpdf_class()
+        base = _fpdf_class()
+
+        class _Html(base.HTML2FPDF_CLASS):
+            def handle_starttag(self, tag, attrs):
+                if tag == "table":
+                    # fpdf2 2.9 draws cells in the face of the document's
+                    # first styled text, e.g. all bold.
+                    self.pdf.set_font(self.font_family, "", self.font_size_pt)
+                super().handle_starttag(tag, attrs)
+
+        class _Base(base):
+            HTML2FPDF_CLASS = _Html
+
+        self._base_class = _Base
 
     def render(self, segments: list[tuple[bool, str]]) -> bytes:
         try:
@@ -679,17 +781,19 @@ def render_pdf(
     options = options or PdfOptions()
     width_mm = _PAGE_SIZE[options.orientation][0] - 2 * _MARGIN
 
-    def fill(source: str, name: str, font_size: float) -> tuple[str, list[_Value]]:
-        filler = _Filler(name, font_size=font_size, width_mm=width_mm)
+    def fill(source: str, name: str) -> tuple[str, list[_Value]]:
+        filler = _Filler(name)
         return filler.fill(_parse(source, name).body, data), filler.values
 
     def running(source: str, name: str) -> _Running:
-        text, values = fill(source, name, _RUNNING_SIZE)
-        if _KEEP_ON in text:
-            raise TemplateError("'keep' has no meaning here", source=name)
+        text, values = fill(source, name)
         return _Running(text, tuple(value.text for value in values))
 
-    body, values = fill(template, "template", options.base_font_size)
+    body, values = fill(template, "template")
+    # Markdown would take the <div> for a raw HTML block and not parse inside.
+    body = _KEEP_BLOCK.sub(
+        lambda match: f"\n\n{_KEEP_ON}\n\n{match[1]}\n\n{_KEEP_OFF}\n\n", body
+    )
     header = running(options.header, "header")
     footer = running(options.footer, "footer")
 
@@ -697,7 +801,9 @@ def render_pdf(
     html = _markdown_module().markdown(
         body, extensions=["tables", "fenced_code", "sane_lists"], output_format="html"
     )
-    sanitizer = _TemplateSanitizer(values)
+    sanitizer = _TemplateSanitizer(
+        values, font_size=options.base_font_size, width_mm=width_mm
+    )
     sanitizer.feed(html)
     sanitizer.close()
     return renderer.render(sanitizer.segments())

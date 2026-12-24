@@ -298,31 +298,35 @@ TEMPLATE = """
 <tr><th width="10%">No.</th><th width="75%">Item</th><th width="15%">For</th></tr>
 {% for item in items %}
 <tr><td>{{ item.number }}</td><td>{{ item.text }}</td>
-<td align="center">{% if item.voted_for %}☒{% else %}☐{% endif %}</td></tr>
+<td align="center">{{ "☒" if item.vote == "for" else "☐" }}</td></tr>
 {% endfor %}
 </table>
 
-{% keep %}
-Signature {% line 60 %} Date {% line 30 %}
-{% endkeep %}
+<div class="keep">
+Signature <span class="sig" data-mm="60"></span> Date <span class="sig" data-mm="30"></span>
+</div>
 """
 
 pdf = render_pdf(
     TEMPLATE,
-    {"title": "Ballot", "items": [{"number": 1, "text": "Budget", "voted_for": True}]},
+    {"title": "Ballot", "items": [{"number": 1, "text": "Budget", "vote": "for"}]},
     options=PdfOptions(title="Ballot", footer="Page {page} of {pages}"),
 )
 ```
 
-- **Template** = Markdown + the exporter's HTML subset + these tags:
-  `{{ dotted.name }}`, `{% for x in list %}`/`{% endfor %}`,
-  `{% if name %}`/`{% if not name %}`/`{% else %}`/`{% endif %}`,
-  `{% keep %}`/`{% endkeep %}` (never split across pages; top level only),
-  `{% line MM %}` (a line to write on). Each tag opens and closes on one
-  line. There are no expressions, filters, calls or attribute access: compute in the
-  host, pass the result. `if` uses Python truth, so `0` is false. Also
-  allowed here: `align` on paragraphs and headings, and `width="N%"` on
-  cells — set it on every cell of the first row or on none.
+- **Template** = Markdown + the exporter's HTML subset + a fixed subset of
+  Jinja syntax, read by a small parser (no engine, no evaluation):
+  `{{ dotted.name }}`, `{{ "x" if COND else "y" }}`,
+  `{% for x in list %}`/`{% endfor %}`, `{% if COND %}`/`{% else %}`/
+  `{% endif %}`, `{# comment #}`. `COND` is `name`, `not name`,
+  `name == "x"` or `name != "x"`; a bare name uses Python truth, so `0` is
+  false. Anything else (filters, calls, `elif`, `loop`, `{%-`) is an error:
+  compute in the host, pass the result.
+- **Form markup.** `<span class="sig" data-mm="60"></span>` draws a line to
+  sign on. `<div class="keep">` … `</div>`, each alone on its line and at the
+  top level, is not split across pages (unless taller than one); Markdown
+  works inside. `align` is allowed on paragraphs and headings, `width="N%"`
+  on first-row cells; columns without one share what is left.
 - **Data is untrusted.** A value is printed as text wherever it stands: it
   never reaches the Markdown parser, is escaped after sanitizing, and
   cannot become a link, an image, markup or another placeholder. A newline

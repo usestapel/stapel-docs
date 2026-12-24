@@ -9,9 +9,9 @@ Minor. Additive; no migration, no new dependency.
 - `stapel_docs.render.render_pdf(template, data, *, options=None) -> bytes`,
   `PdfOptions`, `TemplateError`, `LayoutError`. A plain function that works
   without Django; needs the `[pdf]` extra (`ExporterUnavailable` without it).
-- Template: Markdown plus the exporter's HTML subset, with `{{ name }}`,
-  `for`, `if`/`else`, `keep` (do not split across pages) and `line MM` (a
-  line to sign on). Column widths in percent, table headers repeated on every
+- Template: Markdown plus the exporter's HTML subset and a fixed subset of
+  Jinja syntax (`{{ name }}`, `for`, `if`/`else`, equality with a literal),
+  signature lines and blocks kept on one page. Column widths in percent, table headers repeated on every
   page, header/footer text with `{page}` and `{pages}`, A4 portrait or
   landscape.
 - Data is printed as text only: values bypass the Markdown parser and are

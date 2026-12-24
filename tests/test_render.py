@@ -41,19 +41,19 @@ BALLOT = """\
 <tr>
 <td>{{ item.number }}</td>
 <td><b>{{ item.title }}</b><br>{{ item.draft }}</td>
-<td align="center">{% if item.voted_for %}☒{% else %}☐{% endif %}</td>
-<td align="center">☐</td>
-<td align="center">☐</td>
+<td align="center">{{ "☒" if item.choice == "for" else "☐" }}</td>
+<td align="center">{{ "☒" if item.choice == "against" else "☐" }}</td>
+<td align="center">{{ "☒" if item.choice == "abstain" else "☐" }}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 
-{% keep %}
-Signature {% line 50 %} Date {% line 30 %}
+<div class="keep">
+Signature <span class="sig" data-mm="50"></span> Date <span class="sig" data-mm="30"></span>
 
-Representative {% line 80 %}
-{% endkeep %}
+Representative <span class="sig" data-mm="80"></span>
+</div>
 """
 
 
@@ -67,7 +67,7 @@ def ballot_data(rows=3, **overrides):
                 "number": n,
                 "title": f"Вопрос {n}",
                 "draft": "Утвердить проект решения",
-                "voted_for": n == 1,
+                "choice": "for" if n == 1 else None,
             }
             for n in range(1, rows + 1)
         ],
@@ -141,6 +141,30 @@ def test_if_else_not_and_nested_loops():
     assert "none" in text(render_pdf(template, {"units": []}))
 
 
+def test_conditions():
+    template = (
+        "{{ 'T' if v else 'F' }}{{ 'T' if not v else 'F' }}"
+        """{{ "T" if v == "x" else "F" }}{{ "T" if v != "x" else "F" }}"""
+        "{% if v == 'x' %}T{% else %}F{% endif %}{% if v != 'x' %}T{% endif %}."
+    )
+    for value, expected in (("x", "TFTFT."), ("y", "TFFTFT."), ("", "FTFTFT."), (None, "FTFTFT.")):
+        assert text(render_pdf(template, {"v": value})).split()[0] == expected
+
+
+def test_comments_are_dropped():
+    out = render_pdf("| A |\n|---|\n{# one\n{{ two }} #}\n| b{# c #} |\n", {})
+    assert text(out).split() == ["A", "b", "1"]
+
+
+def test_signature_line_in_a_cell_and_markdown_in_a_keep_block():
+    out = render_pdf(
+        '<table><tr><td>Sign <span class="sig" data-mm="40"></span></td></tr></table>\n\n'
+        '<div class="keep">\n**Bold** label\n\n- item\n</div>\n', {},
+    )
+    body = text(out)
+    assert "Sign ____" in body and "Bold label" in body and "**" not in body
+
+
 def test_markdown_table_with_a_loop_stays_one_table():
     template = "| A | B |\n|---|---|\n{% for r in rows %}\n| {{ r.a }} | {{ r.b }} |\n{% endfor %}\n"
     body = text(render_pdf(template, {"rows": [{"a": "a|1", "b": ""}, {"a": "a2", "b": "b2"}]}))
@@ -178,7 +202,10 @@ HOSTILE = [
     "</td></tr></table><h1>x",
     '" align="right',
     "&lt;b&gt; &amp; &#60;",
-    "{{ secret }} {% for x in y %} {% line 50 %} {% endkeep %}",
+    "{{ secret }} {% for x in y %} {% endfor %} {# c #}",
+    '<span class="sig" data-mm="50"></span>',
+    '</div>',
+    '<div class="keep">',
     "{nb} {page} {pages}",
     "\ue0000\ue001 \ue002",
     "\\1 \\g<0>",
@@ -189,7 +216,7 @@ HOSTILE = [
 def test_data_is_printed_never_interpreted(value):
     template = (
         "{{ v }}\n\n# {{ v }}\n\n- {{ v }}\n\n| {{ v }} |\n|---|\n| {{ v }} |\n\n"
-        "{% keep %}\n{{ v }}\n{% endkeep %}\n"
+        "<div class=\"keep\">\n{{ v }}\n</div>\n"
     )
     out = render_pdf(
         template,
@@ -293,18 +320,25 @@ def test_no_attribute_access_calls_or_foreign_types():
         ("{{ voter.name() }}", 1, "not a plain name"),
         ("{{ }}", 1, "not a plain name"),
         ("a\n{% include x %}", 2, "unknown tag"),
-        ("{% if voter.name == 'x' %}{% endif %}", 1, "unknown tag"),
+        ("{% if voter.name > 'x' %}{% endif %}", 1, "unknown tag"),
         ("{% %}", 1, "unknown tag"),
         ("a\n{% if voter %}b", 2, "never closed"),
         ("a\n{% endfor %}", 2, "does not close"),
         ("{% if voter %}\n{% endfor %}", 2, "does not close"),
         ("{% else %}", 1, "without an open"),
         ("{% if voter %}{% else %}\n{% else %}{% endif %}", 2, "without an open"),
-        ("{% keep %}{% keep %}{% endkeep %}{% endkeep %}", 1, "inside 'keep'"),
-        ("{% line 0 %}", 1, "mm"),
-        ("{% line 191 %}", 1, "mm"),
+        ("a\n{# b", 2, "not closed"),
+        ("a\n{{ 'x' if voter.name }}", 2, "not a plain name"),
+        ("{{ voter.name if voter else 'x' }}", 1, "not a plain name"),
+        ("a\n{% if voter == 'x' %}{% endif %}", 2, "compared with text"),
+        ("{% elif voter %}", 1, "unknown tag"),
+        ('<span class="sig" data-mm="0"></span>', None, "1..190"),
+        ('<span class="sig" data-mm="191"></span>', None, "1..190"),
+        ('<span class="sig"></span>', None, "1..190"),
+        ('<div class="keep">a</div>', None, "alone on a line"),
+        ('<div class="keep">\n<div class="keep">\na\n</div>\n</div>', None, "alone on a line"),
         ("a\n\ue000", 2, "reserved"),
-        ("<div>{% keep %}b{% endkeep %}</div>", None, "top level"),
+        ('<div>\n<div class="keep">\nb\n</div>\n</div>', None, "top level"),
         ("<td>a</td>", None, "outside a table row"),
         ("<table><tr><td>a<td>b</tr></table>", None, "inside an open"),
         ("<table><tr><td>a</tr></table>", None, "not closed"),
@@ -365,11 +399,38 @@ def test_a_table_without_th_repeats_nothing():
 
 def test_column_widths_follow_the_template():
     found = {chunk: x for chunk, x, _ in positions(render_pdf(
-        '<table><tr><td width="10%">a</td><td width="70%">b</td><td width="20%">c</td></tr></table>', {}
+        '<table><tr><td width="12.5%">a</td><td width="67.5%">b</td><td width="20%">c</td></tr></table>', {}
     ))}
     usable = 190 * 72 / 25.4
-    assert found["b"] - found["a"] == pytest.approx(0.1 * usable, abs=0.5)
-    assert found["c"] - found["b"] == pytest.approx(0.7 * usable, abs=0.5)
+    assert found["b"] - found["a"] == pytest.approx(0.125 * usable, abs=0.5)
+    assert found["c"] - found["b"] == pytest.approx(0.675 * usable, abs=0.5)
+
+
+def test_columns_without_a_width_share_the_rest():
+    template = (
+        '<table><tr><th width="40%">a</th>{% for c in cols %}<th>{{ c }}</th>{% endfor %}</tr>'
+        "<tr><td>x</td>{% for c in cols %}<td>-</td>{% endfor %}</tr></table>"
+    )
+    for cols in (["b", "c"], ["b", "c", "d", "e", "f"]):
+        found = {chunk: x for chunk, x, _ in positions(render_pdf(template, {"cols": cols}))}
+        step = 60 / len(cols) / 100 * 190 * 72 / 25.4
+        # Headings are centred: neighbours are one column apart.
+        assert found["c"] - found["b"] == pytest.approx(step, abs=1.5)
+    with pytest.raises(TemplateError, match="leave nothing"):
+        render_pdf('<table><tr><td width="100%">a</td><td>b</td></tr></table>', {})
+
+
+@pytest.mark.parametrize("before", ["**bold** first", "# heading", "*it*", "> quote"])
+def test_table_cells_do_not_inherit_the_face_of_earlier_text(before):
+    def visit(chunk, cm, tm, font, size):
+        if chunk.strip() in ("head", "cell"):
+            faces[chunk.strip()] = font["/BaseFont"]
+
+    faces = {}
+    out = render_pdf(f"{before}\n\n<table><tr><th>head</th></tr><tr><td>cell</td></tr></table>", {})
+    pypdf.PdfReader(io.BytesIO(out)).pages[0].extract_text(visitor_text=visit)
+    assert "Bold" in faces["head"]
+    assert "Book" in faces["cell"]
 
 
 def test_page_x_of_y_in_the_hosts_words():
@@ -405,7 +466,7 @@ def test_long_running_text_wraps_and_does_not_meet_the_body():
 
 def test_signature_line_has_the_asked_length():
     for size in (8, 11):
-        out = render_pdf("{% line 60 %}|", {}, options=PdfOptions(base_font_size=size))
+        out = render_pdf('<span class="sig" data-mm="60"></span>|', {}, options=PdfOptions(base_font_size=size))
         run = re.search("_+", text(out)).group()
         assert 60 <= len(run) * size / 2 * 25.4 / 72 < 62
 
@@ -413,7 +474,8 @@ def test_signature_line_has_the_asked_length():
 def test_keep_moves_the_whole_block_to_the_next_page():
     template = (
         "{% for r in rows %}\nfiller\n\n{% endfor %}\n"
-        "{% keep %}\nSignature {% line 50 %}\n\nRepresentative {% line 50 %}\n\nLAST\n{% endkeep %}\n"
+        '<div class="keep">\nSignature <span class="sig" data-mm="50"></span>\n\n'
+        'Representative <span class="sig" data-mm="50"></span>\n\nLAST\n</div>\n'
     )
     moved = 0
     for rows in range(20, 60):
@@ -425,13 +487,13 @@ def test_keep_moves_the_whole_block_to_the_next_page():
 
 
 def test_keep_taller_than_a_page_flows_on():
-    template = "a\n{% keep %}\n{% for r in rows %}\nfiller\n\n{% endfor %}\n{% endkeep %}\nz"
+    template = "a\n<div class=\"keep\">\n{% for r in rows %}\nfiller\n\n{% endfor %}\n</div>\nz"
     assert text(render_pdf(template, {"rows": ["x"] * 150})).count("filler") == 150
 
 
 def test_landscape():
     page = pypdf.PdfReader(
-        io.BytesIO(render_pdf("{% line 277 %}", {}, options=PdfOptions(orientation="landscape")))
+        io.BytesIO(render_pdf('<span class="sig" data-mm="277"></span>', {}, options=PdfOptions(orientation="landscape")))
     ).pages[0]
     assert page.mediabox.width > page.mediabox.height
 
