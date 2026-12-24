@@ -17,6 +17,9 @@ Minor. Additive; no migration, no new dependency.
 - Data is printed as text only: values bypass the Markdown parser and are
   escaped into the sanitized output. An unknown name is an error naming the
   template line.
+- Hostile data costs bounded time: `PdfOptions.max_value_length` (10,000
+  characters), at most 100 digits in a number and 8 zero-width characters in
+  a row; beyond that `TemplateError`.
 - Same template, data and options give the same bytes.
 
 `PdfExporter` output is unchanged.

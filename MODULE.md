@@ -320,12 +320,14 @@ pdf = render_pdf(
   `{% for x in list %}`/`{% endfor %}`, `{% if COND %}`/`{% else %}`/
   `{% endif %}`, `{# comment #}`. `COND` is `name`, `not name`,
   `name == "x"` or `name != "x"`; a bare name uses Python truth, so `0` is
-  false. Anything else (filters, calls, `elif`, `loop`, `{%-`) is an error:
-  compute in the host, pass the result.
+  false. Anything else (filters, calls, `elif`, `loop`, `{%-`) is an error,
+  and so is a stray `}}`, `%}` or `#}`: compute in the host, pass the result.
+  Blocks nest at most 50 deep.
 - **Form markup.** `<span class="sig" data-mm="60"></span>` draws a line to
   sign on. `<div class="keep">` … `</div>`, each alone on its line and at the
   top level, is not split across pages (unless taller than one); Markdown
-  works inside. `align` is allowed on paragraphs and headings, `width="N%"`
+  works inside. A signature line is measured at the body size and grows
+  inside a heading. `align` is allowed on paragraphs and headings, `width="N%"`
   on first-row cells; columns without one share what is left.
 - **Data is untrusted.** A value is printed as text wherever it stands: it
   never reaches the Markdown parser, is escaped after sanitizing, and
@@ -335,15 +337,26 @@ pdf = render_pdf(
 - **Errors.** `TemplateError` (`.line`, `.source`): syntax, unknown name,
   unprintable value, a placeholder in an attribute, link target or comment.
   `LayoutError`, its subclass: content that cannot be laid out — a table row
-  taller than a page (fpdf2 does not split rows), which a long value can
-  cause. Bound free text that goes into cells.
+  taller than a page (fpdf2 does not split rows) or a column too narrow for
+  one character — which a long value can cause. Bound free text that goes
+  into cells. Malformed markup (`<tr>` outside a table, a row wider than the
+  sized first one) is a plain `TemplateError`.
+- **Cost.** A value longer than `max_value_length` (10,000 characters by
+  default), a number of more than 100 digits (`Decimal("1E+999999999")`) or
+  more than 8 zero-width characters in a row is a `TemplateError`: each value
+  costs bounded time. The *number* of values is the host's to bound. Table
+  rows are linear, but paragraphs are quadratic in fpdf2 (4,000 took 3.5 s,
+  8,000 took 26 s): keep a document under about 2,000 paragraphs and print
+  long lists as a table.
 - **Options** (`PdfOptions`): `title`, `orientation` (A4 `portrait` |
   `landscape`), `header`, `footer` (plain text, wrapped; same value and `if`
-  tags plus `{page}`/`{pages}`), `creation_date`, `base_font_size`.
+  tags plus `{page}`/`{pages}`), `creation_date`, `base_font_size`,
+  `max_value_length`.
 - **Reproducible.** Same template, data and options → same bytes, under the
-  same fpdf2, fonttools and Python-Markdown. Without `creation_date` a fixed
+  same fpdf2, fonttools, Python-Markdown, Python and zlib (streams are
+  deflated, HTML goes through the stdlib parser). Without `creation_date` a fixed
   1970-01-01 is stamped; pass an aware datetime to record a real one. Across
-  dependency upgrades compare text, not hashes.
+  upgrades compare text, not hashes.
 - **Tables.** A first row of `<th>` repeats on every page. A cell holds one
   run of text: `<br>` works, bold/italic apply only to a whole cell.
 - **Not covered:** images, and characters DejaVu lacks (emoji, CJK), which

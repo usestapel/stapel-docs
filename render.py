@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -56,6 +57,11 @@ _MARGIN = 10
 _BOTTOM_MARGIN = 18
 _RUNNING_SIZE = 8
 _RUNNING_LINE_H = 4
+# Bounds on what a small template or value may cost.
+_MAX_NESTING = 50
+_MAX_DIGITS = 100
+_MAX_ZERO_WIDTH_RUN = 8
+_MAX_SPAN = 100
 # Advance width of "_" in every bundled DejaVu Sans face, in em.
 _UNDERSCORE_EM = 0.5
 
@@ -78,7 +84,8 @@ class TemplateError(ValueError):
 class LayoutError(TemplateError):
     """The content cannot be laid out, e.g. a table row taller than a page.
 
-    A long enough value can cause this, unlike a plain :class:`TemplateError`.
+    A long enough value can cause this. Markup fpdf2 refuses for any other
+    reason is a plain :class:`TemplateError`.
     """
 
 
@@ -88,6 +95,7 @@ class PdfOptions:
 
     ``header`` / ``footer`` are plain text (no markup). They take the
     template's value and ``if`` tags plus ``{page}`` and ``{pages}``.
+    ``max_value_length`` bounds each value, in characters.
     """
 
     title: str = ""
@@ -96,6 +104,7 @@ class PdfOptions:
     footer: str = "{page}"
     creation_date: datetime | None = None
     base_font_size: float = 11
+    max_value_length: int = 10_000
 
     def __post_init__(self):
         if self.orientation not in _PAGE_SIZE:
@@ -104,6 +113,8 @@ class PdfOptions:
             raise ValueError("creation_date must be timezone-aware")
         if not 4 <= self.base_font_size <= 72:
             raise ValueError("base_font_size must be between 4 and 72")
+        if self.max_value_length < 1:
+            raise ValueError("max_value_length must be positive")
 
 
 # --------------------------------------------------------------------------
@@ -121,6 +132,7 @@ _TAG = re.compile(
     r"\{\{(?P<value>[^\n]*?)\}\}|\{%(?P<block>[^\n]*?)%\}|\{#(?P<comment>.*?)#\}", re.DOTALL
 )
 _OPENER = re.compile(r"\{\{|\{%|\{#")
+_CLOSER = re.compile(r"\}\}|%\}|#\}")
 _VALUE = re.compile(rf"\s*({_PATH})\s*")
 _FOR = re.compile(rf"for\s+({_NAME})\s+in\s+({_PATH})")
 _IF = re.compile(rf"if\s+{_CONDITION}")
@@ -132,7 +144,7 @@ _CHOICE = re.compile(
 _OPEN, _CLOSE = "\ue000", "\ue001"
 _KEEP_ON, _KEEP_OFF = "\ue002", "\ue003"
 _RESERVED = re.compile("[\ue000-\ue003]")
-_TOKEN = re.compile(f"{_OPEN}([0-9]+){_CLOSE}")
+_TOKEN = re.compile(f"{_OPEN}([0-9]{{1,9}}){_CLOSE}")
 _KEEP_BLOCK = re.compile(
     r"^[ \t]*<div class=\"keep\">[ \t]*\n(.*?)^[ \t]*</div>[ \t]*$", re.DOTALL | re.MULTILINE
 )
@@ -187,7 +199,7 @@ def _parse(source: str, name: str) -> _Node:
 
     reserved = _RESERVED.search(source)
     if reserved:
-        fail("private-use characters U+E000..U+E003 are reserved", reserved.start())
+        fail(_RESERVED_RULE, reserved.start())
 
     root = _Node("root")
     stack = [root]
@@ -195,6 +207,13 @@ def _parse(source: str, name: str) -> _Node:
     def add(node: _Node) -> None:
         top = stack[-1]
         (top.body if top.orelse is None else top.orelse).append(node)
+
+    def add_text(start: int, end: int) -> None:
+        stray = _CLOSER.search(source, start, end)
+        if stray:
+            fail(f"'{stray.group()}' closes nothing", stray.start())
+        if start < end:
+            add(_Node("text", text=source[start:end]))
 
     pos = 0
     while True:
@@ -209,8 +228,7 @@ def _parse(source: str, name: str) -> _Node:
         line = line_at(at)
         if match["value"] is None:
             start, end = _standalone(source, start, end)
-        if source[pos:start]:
-            add(_Node("text", text=source[pos:start]))
+        add_text(pos, start)
         if match["comment"] is not None:
             pos = end
             continue
@@ -228,12 +246,13 @@ def _parse(source: str, name: str) -> _Node:
         elif node.kind != "else":
             add(node)
             if node.kind in ("for", "if"):
+                if len(stack) > _MAX_NESTING:
+                    fail(f"blocks are nested more than {_MAX_NESTING} deep", at)
                 stack.append(node)
         else:
             stack[-1].orelse = []
         pos = end
-    if source[pos:]:
-        add(_Node("text", text=source[pos:]))
+    add_text(pos, len(source))
     if len(stack) > 1:
         top = stack[-1]
         raise TemplateError(f"'{top.kind}' is never closed", line=top.line, source=name)
@@ -272,6 +291,43 @@ def _clean(text: str) -> str:
     return _UNDRAWABLE.sub("\ufffd", _NEWLINES.sub("\n", text))
 
 
+def _has_zero_width_run(text: str) -> bool:
+    """More combining or format characters in a row than any script stacks.
+
+    They take no width, so fpdf2 never ends the line they are on, and its
+    line breaking is quadratic in the length of a line.
+    """
+    if text.isascii():
+        return False
+    run = 0
+    for char in text:
+        zero = char == "\ufffc" or unicodedata.category(char) in ("Mn", "Me", "Cf")
+        run = run + 1 if zero else 0
+        if run > _MAX_ZERO_WIDTH_RUN:
+            return True
+    return False
+
+
+def _number_text(value: int | float | Decimal) -> str | None:
+    """*value* in plain digits, ``None`` beyond ``_MAX_DIGITS``.
+
+    Checked before formatting: ``Decimal("1E+999999999")`` is 12 characters
+    of input and a gigabyte of zeros. The base types' own methods are used,
+    never a subclass's.
+    """
+    if isinstance(value, Decimal):
+        if Decimal.is_finite(value):
+            exponent = Decimal.as_tuple(value).exponent
+            if Decimal.adjusted(value) >= _MAX_DIGITS or -exponent > _MAX_DIGITS:
+                return None
+        return Decimal.__format__(value, "f")
+    if isinstance(value, int):
+        if int.__abs__(value) >= 10**_MAX_DIGITS:
+            return None
+        return int.__repr__(value)
+    return float.__repr__(value)
+
+
 @dataclass
 class _Value:
     text: str
@@ -282,8 +338,9 @@ class _Value:
 class _Filler:
     """Walk the tree with the data; collect values, emit tokens."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, max_length: int) -> None:
         self.name = name
+        self._max_length = max_length
         self.values: list[_Value] = []
 
     def fill(self, nodes: list[_Node], scope: dict[str, Any] | Mapping[str, Any]) -> str:
@@ -347,12 +404,25 @@ class _Filler:
 
     def _text(self, value: Any, node: _Node) -> str:
         if isinstance(value, str):
-            return _clean(str.__str__(value))
+            text = str.__str__(value)
+            if len(text) > self._max_length:
+                self._fail(
+                    f"'{node.path}' has {len(text)} characters, "
+                    f"max_value_length is {self._max_length}",
+                    node,
+                )
+            if _has_zero_width_run(text):
+                self._fail(
+                    f"'{node.path}' has more than {_MAX_ZERO_WIDTH_RUN} "
+                    "zero-width characters in a row",
+                    node,
+                )
+            return _clean(text)
         if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-            try:
-                return format(value, "f") if isinstance(value, Decimal) else str(value)
-            except ValueError as exc:  # an int beyond the interpreter's digit limit
-                self._fail(f"'{node.path}' cannot be printed: {exc}", node)
+            text = _number_text(value)
+            if text is None:
+                self._fail(f"'{node.path}' needs more than {_MAX_DIGITS} digits", node)
+            return text
         self._fail(
             f"'{node.path}' is {type(value).__name__}; only text and numbers are "
             "printed, format it in the data or guard it with 'if'",
@@ -368,9 +438,12 @@ _CELL_TAGS = ("td", "th")
 _ALIGNABLE_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6"})
 _CELL_EMPHASIS = {"b": "b", "strong": "b", "i": "i", "em": "i"}
 _CELL_BREAKS = frozenset({"p", "li", "ul", "ol", "blockquote", "pre", "hr"})
+_ALIGNMENTS = ("left", "center", "right", "justify")
+_LIST_TYPES = {"ol": ("1", "a", "A", "i", "I"), "ul": ("disc", "circle")}
 _WIDTH = re.compile(r"([0-9]{1,3}(?:\.[0-9]+)?)%")
 
 
+_RESERVED_RULE = "private-use characters U+E000..U+E003 are reserved"
 _KEEP_RULE = (
     '<div class="keep"> and its </div> must each be alone on a line, '
     "at the top level and not nested"
@@ -431,7 +504,7 @@ class _TemplateSanitizer(_HtmlSanitizer):
     def handle_starttag(self, tag, attrs):
         for _, text in attrs:
             for match in _TOKEN.finditer(text or ""):
-                value = self._values[int(match[1])]
+                value = self._value_at(match)
                 raise TemplateError(
                     f"'{value.label}' is inside an attribute of <{tag}>; values are text only",
                     line=value.line,
@@ -444,6 +517,8 @@ class _TemplateSanitizer(_HtmlSanitizer):
                 self._stack.append((tag, False))
         elif tag == "div" and dict(attrs).get("class") == "keep":
             raise TemplateError(_KEEP_RULE)
+        elif self._cell is None and tag in ("table", "tr"):
+            self._start_of_table(tag, attrs)
         elif self._cell is not None:
             self._start_in_cell(tag, attrs)
         elif tag in _CELL_TAGS:
@@ -455,10 +530,18 @@ class _TemplateSanitizer(_HtmlSanitizer):
                 self._first_row.append((len(self._out) - 1, *self._extent(dict(attrs))))
         else:
             super().handle_starttag(tag, attrs)
-            if tag == "table":
-                self._first_row = []
-            elif tag == "tr" and self._first_row:
-                self._write_widths()
+
+    def _start_of_table(self, tag, attrs) -> None:
+        open_tags = [open_tag for open_tag, _ in self._stack]
+        if tag == "table":
+            if "table" in open_tags:
+                raise TemplateError("<table> inside a <table>")
+            self._first_row = []
+        elif "table" not in open_tags:
+            raise TemplateError("<tr> outside a <table>")
+        elif "tr" in open_tags:
+            raise TemplateError("<tr> is not closed before the next <tr>")
+        super().handle_starttag(tag, attrs)
 
     def handle_startendtag(self, tag, attrs):
         if tag in _CELL_TAGS:
@@ -498,15 +581,23 @@ class _TemplateSanitizer(_HtmlSanitizer):
             self._stack[-1] = ("p", False)
             self._cut(data.strip() == _KEEP_ON)
             return
-        if _RESERVED.search(_TOKEN.sub("", data)):
-            raise TemplateError(_KEEP_RULE)
+        reserved = _RESERVED.search(_TOKEN.sub("", data))
+        if reserved:
+            if reserved.group() in (_KEEP_ON, _KEEP_OFF):
+                raise TemplateError(_KEEP_RULE)
+            raise TemplateError(_RESERVED_RULE)
         open_tags = [tag for tag, _ in self._stack]
         if self._cell is None and "table" in open_tags and data.strip():
             raise TemplateError("text inside a table but outside its cells")
         position = 0
         for match in _TOKEN.finditer(data):
             self._literal(data[position : match.start()])
-            self._value(int(match[1]), "pre" in open_tags)
+            value = self._value_at(match)
+            index = int(match[1])
+            if index in self._placed:
+                raise TemplateError(_RESERVED_RULE)
+            self._placed.add(index)
+            self._value(value.text, "pre" in open_tags)
             position = match.end()
         self._literal(data[position:])
 
@@ -525,9 +616,14 @@ class _TemplateSanitizer(_HtmlSanitizer):
         else:
             self._out.append(_escape(text))
 
-    def _value(self, index: int, preformatted: bool) -> None:
-        self._placed.add(index)
-        text = self._values[index].text
+    def _value_at(self, match: re.Match) -> _Value:
+        # A template can spell a token with character references.
+        index = int(match[1])
+        if index >= len(self._values):
+            raise TemplateError(_RESERVED_RULE)
+        return self._values[index]
+
+    def _value(self, text: str, preformatted: bool) -> None:
         if self._cell is not None:
             self._run(text)
         elif preformatted:
@@ -536,9 +632,35 @@ class _TemplateSanitizer(_HtmlSanitizer):
             self._out.append(_escape(text).replace("\n", "<br />"))
 
     @staticmethod
-    def _attrs(tag, attrs) -> str:
+    def _safe_href(attrs) -> bool:
+        try:
+            return _HtmlSanitizer._safe_href(attrs)
+        except ValueError:  # urlsplit("http://[")
+            return False
+
+    @staticmethod
+    def _check_attrs(tag, given: dict[str, str | None]) -> None:
+        """Refuse what fpdf2 would crash on, or loop over."""
+        rules = {}
+        if tag in _CELL_TAGS:
+            spans = tuple(str(n) for n in range(1, _MAX_SPAN + 1))
+            rules = {"align": _ALIGNMENTS, "colspan": spans, "rowspan": spans}
+        elif tag in _ALIGNABLE_TAGS:
+            rules = {"align": _ALIGNMENTS}
+        elif tag in _LIST_TYPES:
+            rules = {"type": _LIST_TYPES[tag]}
+            if "start" in given and not re.fullmatch("[0-9]{1,6}", given["start"] or ""):
+                raise TemplateError(f'start="{given["start"]}" on <{tag}> is not a number')
+        for name, allowed in rules.items():
+            value = given.get(name) or ""
+            if name in given and (value.lower() if name == "align" else value) not in allowed:
+                raise TemplateError(f'{name}="{given[name]}" is not supported on <{tag}>')
+
+    @classmethod
+    def _attrs(cls, tag, attrs) -> str:
         out = _HtmlSanitizer._attrs(tag, attrs)
         given = dict(attrs)
+        cls._check_attrs(tag, given)
         if tag in _ALIGNABLE_TAGS and given.get("align"):
             out += f' align="{_escape(given["align"], quote=True)}"'
         if tag == "td" and not given.get("align"):
@@ -552,10 +674,9 @@ class _TemplateSanitizer(_HtmlSanitizer):
     # -- cells --------------------------------------------------------------
     @staticmethod
     def _extent(attrs: dict[str, str | None]) -> tuple[int, float | None]:
-        span = attrs.get("colspan") or ""
         width = attrs.get("width")
         return (
-            max(1, int(span)) if re.fullmatch("[0-9]{1,3}", span) else 1,
+            int(attrs.get("colspan") or 1),
             None if width is None else float(width.strip().rstrip("%")),
         )
 
@@ -594,7 +715,7 @@ class _TemplateSanitizer(_HtmlSanitizer):
 
     def _cell_html(self) -> str:
         text = "".join(text for text, _ in self._runs)
-        text = re.sub(r" *\n *", "\n", text).strip()
+        text = "\n".join(line.strip(" ") for line in text.split("\n")).strip()
         styles = [style for run, style in self._runs if run.strip()]
         shared = sorted(frozenset.intersection(*styles)) if styles else []
         html = _escape(text)
@@ -619,6 +740,12 @@ class _Running:
         # The page numbers go in first: a "{page}" inside a value is text.
         text = self.text.replace("{pages}", str(pages)).replace("{page}", str(page))
         return _TOKEN.sub(lambda match: self.values[int(match[1])], text)
+
+
+_LAYOUT_MESSAGES = (
+    "is too high and cannot be rendered on a single page",
+    "Not enough horizontal space",
+)
 
 
 class _TemplateRenderer(PdfExporter):
@@ -654,14 +781,26 @@ class _TemplateRenderer(PdfExporter):
             return bytes(pdf.output())
         except TemplateError:
             raise
-        except self._layout_failures() as exc:
-            raise LayoutError(f"cannot be laid out: {exc}") from exc
+        except Exception as exc:
+            error = self._typed(exc)
+            if error is None:
+                raise
+            raise error from exc
 
     @staticmethod
-    def _layout_failures() -> tuple[type[Exception], ...]:
+    def _typed(exc: Exception) -> TemplateError | None:
+        """fpdf2's complaint as ours; ``None`` for what is neither, a bug."""
         from fpdf.errors import FPDFException
 
-        return (FPDFException, ValueError, NotImplementedError)
+        # fpdf2 has no exception types for these, only the messages.
+        text = str(exc)
+        if isinstance(exc, (FPDFException, ValueError)) and any(
+            known in text for known in _LAYOUT_MESSAGES
+        ):
+            return LayoutError(f"cannot be laid out: {text}")
+        if isinstance(exc, (FPDFException, NotImplementedError)) or "Invalid .col_widths" in text:
+            return TemplateError(f"the markup cannot be drawn: {text}")
+        return None
 
     def _draw(self, segments, keep_heights, pages: int):
         pdf = self._document(pages)
@@ -770,7 +909,7 @@ def render_pdf(
     dotted paths read mappings only, never attributes.
 
     The same template, data and options give the same bytes under the same
-    fpdf2, fonttools and Python-Markdown versions.
+    fpdf2, fonttools, Python-Markdown, Python and zlib versions.
 
     Raises :class:`TemplateError` (syntax, unknown name, unprintable value),
     :class:`LayoutError` (content that does not fit a page) and
@@ -782,7 +921,7 @@ def render_pdf(
     width_mm = _PAGE_SIZE[options.orientation][0] - 2 * _MARGIN
 
     def fill(source: str, name: str) -> tuple[str, list[_Value]]:
-        filler = _Filler(name)
+        filler = _Filler(name, options.max_value_length)
         return filler.fill(_parse(source, name).body, data), filler.values
 
     def running(source: str, name: str) -> _Running:
@@ -798,9 +937,12 @@ def render_pdf(
     footer = running(options.footer, "footer")
 
     renderer = _TemplateRenderer(options, header, footer)
-    html = _markdown_module().markdown(
-        body, extensions=["tables", "fenced_code", "sane_lists"], output_format="html"
-    )
+    try:
+        html = _markdown_module().markdown(
+            body, extensions=["tables", "fenced_code", "sane_lists"], output_format="html"
+        )
+    except RecursionError as exc:  # e.g. a loop printing "- " on one line
+        raise TemplateError("the Markdown is nested too deep") from exc
     sanitizer = _TemplateSanitizer(
         values, font_size=options.base_font_size, width_mm=width_mm
     )

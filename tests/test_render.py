@@ -5,7 +5,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -258,10 +260,10 @@ def test_control_characters_and_surrogates_do_not_break_rendering():
 
 
 def test_very_long_values():
-    word = "Ж" * 20_000
+    word = "Ж" * 10_000
     out = render_pdf("{{ v }}", {"v": word})
     assert len(pages(out)) > 1
-    assert text(out).count("Ж") == 20_000
+    assert text(out).count("Ж") == 10_000
     cell = "<table><tr><td width=\"40%\">{{ v }}</td><td width=\"60%\">b</td></tr></table>"
     assert text(render_pdf(cell, {"v": "Ж" * 300})).count("Ж") == 300
 
@@ -269,7 +271,81 @@ def test_very_long_values():
 def test_a_row_taller_than_a_page_is_a_typed_error():
     """fpdf2 does not split a row; a clipped record would be worse."""
     with pytest.raises(LayoutError):
-        render_pdf("<table><tr><td>{{ v }}</td></tr></table>", {"v": "слово " * 5000})
+        render_pdf("<table><tr><td>{{ v }}</td></tr></table>", {"v": "слово " * 1600})
+
+
+@contextmanager
+def seconds(limit: float):
+    start = time.monotonic()
+    yield
+    assert time.monotonic() - start < limit
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("1E+100"), Decimal("1E-101"), Decimal("-1E+100"), Decimal("0E+1000"),
+        Decimal("1." + "0" * 101), Decimal("1E+1000000"), Decimal("1E-1000000"),
+        10**100, -(10**100), 10**5000,
+    ],
+    ids=lambda value: f"{type(value).__name__}-{str(value)[:12] if isinstance(value, Decimal) else value.bit_length()}",
+)
+def test_a_number_that_prints_too_long_is_refused(value):
+    with seconds(1), pytest.raises(TemplateError, match="more than 100 digits") as caught:
+        render_pdf("a\n{{ v }}", {"v": value})
+    assert caught.value.line == 2
+
+
+def test_numbers_print_in_plain_digits():
+    values = [Decimal("1E+99"), Decimal("1E-100"), 10**100 - 1, 1e300, 0.1, -5, Decimal("NaN")]
+    body = squeezed(text(render_pdf("{% for v in vs %}\n{{ v }}\n\n{% endfor %}", {"vs": values})))
+    for expected in ("1" + "0" * 99, "0." + "0" * 99 + "1", "9" * 100, "1e+300", "0.1", "-5", "NaN"):
+        assert expected in body
+
+
+def test_a_number_subclass_cannot_choose_its_text():
+    class Loud(int):
+        def __str__(self):
+            raise AssertionError("must not be called")
+        __repr__ = __format__ = __abs__ = __str__
+
+    assert "7" in text(render_pdf("{{ v }}", {"v": Loud(7)}))
+
+
+def test_spaces_in_a_cell_cost_linear_time():
+    options = PdfOptions(max_value_length=200_000)
+    value = "a" + " " * 199_998 + "b"
+    with seconds(5), pytest.raises(LayoutError):
+        render_pdf("<table><tr><td>{{ v }}</td></tr></table>", {"v": value}, options=options)
+    out = render_pdf("<table><tr><td>{{ v }}</td></tr></table>", {"v": " a  \n   b "})
+    assert text(out).split("\n")[:2] == ["a", "b"]
+
+
+@pytest.mark.parametrize("char", ["\u0301", "\u200d", "\u2060", "\ufffc", "\u200d\u00ad"])
+def test_runs_of_zero_width_characters_are_refused(char):
+    with seconds(1), pytest.raises(TemplateError, match="zero-width"):
+        render_pdf("{{ v }}", {"v": "a" + (char * 10_000)[:9_999]})
+    assert render_pdf("{{ v }}", {"v": "e\u0301" * 100 + "a" + "\u0301" * 8})
+
+
+@pytest.mark.parametrize("template", ["{{ v }}", "# {{ v }}", "<table><tr><td>{{ v }}</td></tr></table>"])
+@pytest.mark.parametrize("value", ["\n", "a\n", "a ", " ", "a", "a\u0301" , "a\u200b", "&", "日"])
+def test_a_value_of_the_default_maximum_costs_bounded_time(template, value):
+    with seconds(10):
+        try:
+            render_pdf(template, {"v": (value * 10_000)[:10_000]})
+        except LayoutError:
+            pass
+
+
+def test_the_maximum_length_of_a_value():
+    options = PdfOptions(max_value_length=5, header="{{ v }}")
+    assert "12345" in text(render_pdf("a", {"v": "12345"}, options=options))
+    with pytest.raises(TemplateError, match="^header line 1: 'v' has 6 characters") as caught:
+        render_pdf("a", {"v": "123456"}, options=options)
+    assert "123456" not in str(caught.value)
+    with pytest.raises(TemplateError, match="max_value_length is 10000"):
+        render_pdf("{{ v }}", {"v": "x" * 10_001})
 
 
 def test_no_attribute_access_calls_or_foreign_types():
@@ -332,6 +408,24 @@ def test_no_attribute_access_calls_or_foreign_types():
         ("{{ voter.name if voter else 'x' }}", 1, "not a plain name"),
         ("a\n{% if voter == 'x' %}{% endif %}", 2, "compared with text"),
         ("{% elif voter %}", 1, "unknown tag"),
+        ("a\n{ voter }}", 2, "'}}' closes nothing"),
+        ("{% if voter %}\n%} a{% endif %}", 2, "'%}' closes nothing"),
+        ("{{ voter.name }}\n\na #}", 3, "'#}' closes nothing"),
+        ("a\n" + "{% if voter %}" * 51 + "{% endif %}" * 51, 2, "nested more than 50"),
+        ("{% if voter %}" * 600 + "{% endif %}" * 600, 1, "nested more than 50"),
+        ("&#xE000;5&#xE001;", None, "reserved"),
+        ("{{ voter.name }} &#xE000;0&#xE001;", None, "reserved"),
+        ("&#xE000;" + "9" * 5000 + "&#xE001;", None, "reserved"),
+        ("<tr><td>a</td></tr>", None, "<tr> outside a <table>"),
+        ("<table><table></table></table>", None, "<table> inside a <table>"),
+        ("<table><tr><td>a</td><tr><td>b</td></tr></table>", None, "<tr> is not closed"),
+        ('<table><tr><td width="9%">a</td></tr><tr><td>a</td><td>b</td></tr></table>', None, "cannot be drawn"),
+        ('<table><tr><th rowspan="2">a</th></tr><tr><td>b</td></tr></table>', None, "cannot be drawn"),
+        ('<table><tr><td colspan="0">a</td></tr></table>', None, 'colspan="0"'),
+        ('<table><tr><td colspan="99999999">a</td></tr></table>', None, 'colspan="99999999"'),
+        ('<p align="middle">a</p>', None, 'align="middle"'),
+        ('<ol start="x"><li>a</li></ol>', None, 'start="x"'),
+        ('<ul type="square"><li>a</li></ul>', None, 'type="square"'),
         ('<span class="sig" data-mm="0"></span>', None, "1..190"),
         ('<span class="sig" data-mm="191"></span>', None, "1..190"),
         ('<span class="sig"></span>', None, "1..190"),
@@ -353,6 +447,32 @@ def test_template_errors_name_the_line(template, line, message):
     assert not isinstance(caught.value, LayoutError)
 
 
+def test_the_nesting_limit_itself_is_allowed():
+    assert "deep" in text(render_pdf("{% if v %}" * 50 + "deep" + "{% endif %}" * 50, {"v": 1}))
+
+
+@pytest.mark.parametrize("depth", [300, 1500, 5000])
+def test_deeply_nested_markdown_is_a_typed_error(depth):
+    """Which one depends on how much stack the caller has left."""
+    with seconds(20), pytest.raises(TemplateError):
+        render_pdf("{% for r in rows %}- {% endfor %}x", {"rows": ["r"] * depth})
+
+
+def test_too_many_columns_is_a_layout_error():
+    with pytest.raises(LayoutError):
+        render_pdf("<table><tr>" + "<td>x</td>" * 300 + "</tr></table>", {})
+
+
+def test_our_own_bug_is_not_relabelled(monkeypatch):
+    def broken(self, pdf, html):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr("stapel_docs.exporters.PdfExporter._write_html", broken)
+    with pytest.raises(ValueError, match="^a bug$") as caught:
+        render_pdf("a", {})
+    assert not isinstance(caught.value, TemplateError)
+
+
 def test_header_and_footer_errors_say_which():
     for field in ("header", "footer"):
         with pytest.raises(TemplateError, match=f"^{field} line 1: unknown name 'x'"):
@@ -364,6 +484,7 @@ def test_options_are_validated():
         {"orientation": "sideways"},
         {"creation_date": datetime(2027, 1, 1)},
         {"base_font_size": 0},
+        {"max_value_length": 0},
     ):
         with pytest.raises(ValueError):
             PdfOptions(**bad)
@@ -500,7 +621,7 @@ def test_landscape():
 
 def test_base_font_size_scales_the_body():
     template = "# h\n\n{{ v }}\n"
-    data = {"v": "слово " * 3000}
+    data = {"v": "слово " * 1600}
     small = render_pdf(template, data, options=PdfOptions(base_font_size=8))
     assert len(pages(small)) < len(pages(render_pdf(template, data)))
 
