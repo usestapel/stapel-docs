@@ -92,8 +92,8 @@ and only `http(s)`/`mailto` links become annotations.
 `stapel_docs.render.render_pdf(template, data, options=...)` renders a
 host-owned template (Markdown, tables, loops, optional blocks, signature
 lines) with untrusted data to PDF bytes: repeated table headers, column
-widths, "page X of Y", identical bytes for identical input. It needs the
-`[pdf]` extra and nothing from Django. Syntax and limits: `MODULE.md`.
+widths, "page X of Y", identical bytes for identical input on the same
+library versions. It needs the `[pdf]` extra and nothing from Django. Syntax and limits: `MODULE.md`.
 
 ## Ingest
 

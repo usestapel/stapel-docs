@@ -329,7 +329,8 @@ pdf = render_pdf(
   works inside. A signature line is measured at the body size and grows
   inside a heading. `align` is allowed on paragraphs and headings, `width="N%"`
   on first-row cells; columns without one share what is left.
-- **Data is untrusted.** A value is printed as text wherever it stands: it
+- **The template is trusted, the data is not.** The template is host code:
+  never assemble it, `header` or `footer` from user input. A value is printed as text wherever it stands: it
   never reaches the Markdown parser, is escaped after sanitizing, and
   cannot become a link, an image, markup or another placeholder. A newline
   in it breaks the line. Values are `str`, `int`, `float`, `Decimal`; format
@@ -340,7 +341,9 @@ pdf = render_pdf(
   taller than a page (fpdf2 does not split rows) or a column too narrow for
   one character — which a long value can cause. Bound free text that goes
   into cells. Malformed markup (`<tr>` outside a table, a row wider than the
-  sized first one) is a plain `TemplateError`.
+  sized first one) is a plain `TemplateError`. fpdf2 has no exception types
+  for layout failures, so they are recognised by message text (tested with
+  2.8.1 and 2.9.0).
 - **Cost.** A value longer than `max_value_length` (10,000 characters by
   default), a number of more than 100 digits (`Decimal("1E+999999999")`) or
   more than 8 zero-width characters in a row is a `TemplateError`: each value

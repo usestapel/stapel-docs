@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.12.0] - 2026-12-24
 
 Minor. Additive; no migration, no new dependency.
 
@@ -17,10 +17,16 @@ Minor. Additive; no migration, no new dependency.
 - Data is printed as text only: values bypass the Markdown parser and are
   escaped into the sanitized output. An unknown name is an error naming the
   template line.
-- Hostile data costs bounded time: `PdfOptions.max_value_length` (10,000
-  characters), at most 100 digits in a number and 8 zero-width characters in
-  a row; beyond that `TemplateError`.
-- Same template, data and options give the same bytes.
+- The template is trusted host code; the data is not.
+- Each value is bounded: `PdfOptions.max_value_length` (10,000 characters),
+  at most 100 digits in a number and 8 zero-width characters in a row; beyond
+  that `TemplateError`. The number of values (list lengths) is the host's to
+  bound.
+- Same template, data and options give the same bytes under the same fpdf2,
+  fonttools, Python-Markdown, Python and zlib versions.
+- Known limit: fpdf2 has no exception types for layout failures, so
+  `LayoutError` is recognised by message text. Tested with fpdf2 2.8.1 and
+  2.9.0; the requirement (`fpdf2>=2.8`) sets no upper bound.
 
 `PdfExporter` output is unchanged.
 
